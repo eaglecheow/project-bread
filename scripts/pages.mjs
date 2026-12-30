@@ -2,7 +2,7 @@ import { copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises"
 import { join, relative, sep } from "node:path"
 
 const publicFiles = [
-	"app.mjs", "microphone.mjs", "pcm-worklet.mjs", "strings.mjs", "style.css", "icon.svg",
+	"app.mjs", "glossary.mjs", "microphone.mjs", "pcm-worklet.mjs", "strings.mjs", "style.css", "icon.svg",
 	"assets/pasture.png", "assets/dm-sans.woff2", "assets/dm-sans-license.txt",
 	"assets/fraunces.woff2", "assets/fraunces-license.txt",
 ]

@@ -15,6 +15,7 @@ test("the Pages site points only at the configured HTTPS API origin", async t =>
 	assert.deepEqual(html.match(/connect-src [^;]+;/g), [`connect-src 'self' ${api} wss://bread.example;`])
 	const files = await readdir(output, { recursive: true })
 	assert.ok(files.includes("app.mjs"))
+	assert.ok(files.includes("glossary.mjs"))
 	assert.ok(files.includes("pcm-worklet.mjs"))
 	assert.ok(files.includes("assets/pasture.png"))
 	for (const path of files.filter(path => /\.(?:html|css|mjs)$/.test(path))) {

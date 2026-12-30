@@ -1,4 +1,5 @@
 import { startMicrophone } from "./microphone.mjs"
+import { realtimeCorrections } from "./glossary.mjs"
 import { strings } from "./strings.mjs"
 
 const byId = (id) => document.getElementById(id)
@@ -214,6 +215,7 @@ function openSession(kind, result) {
 	const current = {
 		kind, token: result.token, deadline: performance.now() + (result.expiresAt - result.serverTime),
 		controller: new AbortController(), capture: null, code: null,
+		glossary: result.glossary ?? [],
 	}
 	session = current
 	setCopy(byId("admin-error"), "")
@@ -465,6 +467,18 @@ function appendDelta(line, text, language) {
 	return line
 }
 
+function updateCorrections(drafts, { lines, stable }, language) {
+	const follow = followsCaptions()
+	while (drafts.length > lines.length) drafts.pop().remove()
+	for (const [index, text] of lines.entries()) {
+		const line = drafts[index]
+		if (!line) drafts.push(addCaption(text, language))
+		else if (line.textContent !== text) line.textContent = text
+	}
+	if (follow) captionScroll.scrollTop = captionScroll.scrollHeight
+	return drafts.slice(stable)
+}
+
 function connectStream(run) {
 	run.phase = "connecting"
 	setMicPhase(run.phase)
@@ -479,6 +493,8 @@ function connectStream(run) {
 	}
 	const { socket } = run
 	const timer = setTimeout(fail, 18_000)
+	const correct = run.mode === "realtime" && realtimeCorrections(run.session.glossary, run.language)
+	let drafts = []
 	let line
 	return new Promise(resolve => {
 		signal.addEventListener("abort", () => {
@@ -508,6 +524,7 @@ function connectStream(run) {
 				}
 				if (typeof text !== "string") return fail()
 				if (type === "caption") addCaption(text, run.language)
+				else if (type === "delta" && correct) drafts = updateCorrections(drafts, correct(text), run.language)
 				else if (type === "delta") line = appendDelta(line, text, run.language)
 				else fail()
 			} catch {
