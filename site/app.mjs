@@ -1,4 +1,6 @@
 import { startMicrophone } from "./microphone.mjs"
+import { glossaryKey, glossaryProblem, maxGlossaryPairs, realtimeCorrections } from "./glossary.mjs"
+import { hwmrGlossary } from "./hwmr.mjs"
 import { strings } from "./strings.mjs"
 
 const byId = (id) => document.getElementById(id)
@@ -14,6 +16,9 @@ const directLanguages = [
 ]
 const accessCode = byId("access-code")
 const password = byId("admin-password")
+const glossary = byId("glossary")
+const glossaryFields = [...glossary.querySelectorAll("textarea")]
+const addHwmr = byId("add-hwmr")
 const slots = [...document.querySelectorAll(".code-slots span")]
 const captionScroll = byId("caption-scroll")
 const captionLog = byId("captions")
@@ -136,13 +141,23 @@ document.addEventListener("selectionchange", () => {
 accessCode.addEventListener("focus", renderCodeInput)
 password.addEventListener("input", () => setFieldError(authentication.login))
 
-function renderCodeExpiry() {
-	if (!session?.code) return
+function renderCodeResult() {
+	const code = session?.code
+	byId("code-result").hidden = !code
+	byId("created-code").textContent = code?.code ?? ""
+	const expiry = byId("code-expiry")
+	const saved = byId("glossary-saved")
+	if (!code) {
+		expiry.textContent = ""
+		saved.textContent = ""
+		return
+	}
 	const time = new Intl.DateTimeFormat(document.documentElement.lang, {
 		dateStyle: "medium",
 		timeStyle: "short",
-	}).format(session.code.expiresAt)
-	byId("code-expiry").textContent = dictionary.expiry(time)
+	}).format(code.expiresAt)
+	expiry.textContent = dictionary.expiry(time)
+	saved.textContent = code.glossaryCount ? dictionary.glossarySaved(code.glossaryCount) : ""
 }
 
 interfaceSelect.addEventListener("change", () => {
@@ -155,7 +170,7 @@ interfaceSelect.addEventListener("change", () => {
 	for (const node of document.querySelectorAll("[data-label]")) {
 		node.setAttribute("aria-label", dictionary[node.dataset.label])
 	}
-	renderCodeExpiry()
+	renderCodeResult()
 })
 
 class ApiError extends Error {
@@ -208,12 +223,14 @@ function requestError(error, forCaption = false) {
 
 function openSession(kind, result) {
 	if (typeof result?.token !== "string" || !result.token ||
-		!Number.isSafeInteger(result.expiresAt) || !Number.isSafeInteger(result.serverTime)) {
+		!Number.isSafeInteger(result.expiresAt) || !Number.isSafeInteger(result.serverTime) ||
+		(result.glossary !== undefined && glossaryProblem(result.glossary))) {
 		throw new ApiError(502)
 	}
 	const current = {
 		kind, token: result.token, deadline: performance.now() + (result.expiresAt - result.serverTime),
 		controller: new AbortController(), capture: null, code: null,
+		glossary: result.glossary ?? [],
 	}
 	session = current
 	setCopy(byId("admin-error"), "")
@@ -241,9 +258,8 @@ function closeSession(view = "join", error = "", focus = true) {
 	captionMode.value = "standard"
 	updateMode()
 	captionLanguage.value = interfaceSelect.value
-	byId("code-result").hidden = true
-	byId("created-code").textContent = ""
-	byId("code-expiry").textContent = ""
+	clearGlossary()
+	renderCodeResult()
 	byId("create-code").disabled = false
 	showView(view, focus)
 	if (error) setCopy(authentication[view].error, error)
@@ -311,31 +327,106 @@ byId("sign-out").addEventListener("click", () => {
 	void post("/api/admin/logout", { token: current.token, keepalive: true }).catch(() => {})
 })
 
+function clearGlossaryError() {
+	setCopy(byId("glossary-error"), "")
+	for (const field of glossaryFields) field.removeAttribute("aria-invalid")
+}
+
+glossary.addEventListener("input", clearGlossaryError)
+
+function setGlossaryBusy(busy) {
+	addHwmr.disabled = busy
+	for (const field of glossaryFields) field.disabled = busy
+}
+
+function clearGlossary() {
+	clearGlossaryError()
+	glossary.open = false
+	for (const field of glossaryFields) field.value = ""
+	setGlossaryBusy(false)
+}
+
+function readGlossary() {
+	const entries = []
+	const rows = []
+	for (const field of glossaryFields) {
+		for (const match of field.value.matchAll(/[^\n]+/g)) {
+			const line = match[0]
+			if (!line.trim()) continue
+			const parts = line.split(/=>|[=＝→\t]/)
+			entries.push({ lang: field.lang, from: parts[0].trim(), to: parts.length === 2 ? parts[1].trim() : "" })
+			rows.push({ field, start: match.index, end: match.index + line.length })
+		}
+	}
+	const problem = glossaryProblem(entries)
+	if (!problem) {
+		clearGlossaryError()
+		return entries
+	}
+	glossary.open = true
+	setCopy(byId("glossary-error"), problem.error)
+	const { field, start, end } = rows[problem.index ?? rows.length - 1]
+	field.setAttribute("aria-invalid", "true")
+	field.focus()
+	field.setSelectionRange(start, end)
+}
+
+addHwmr.addEventListener("click", () => {
+	const entries = readGlossary()
+	if (!entries) return
+	const sources = new Set(entries.map(glossaryKey))
+	const missing = hwmrGlossary.filter(entry => !sources.has(glossaryKey(entry)))
+	if (entries.length + missing.length > maxGlossaryPairs) {
+		setCopy(byId("glossary-error"), "glossaryHwmrLimit")
+		return
+	}
+	for (const field of glossaryFields) {
+		const lines = missing.filter(entry => entry.lang === field.lang).map(({ from, to }) => from + " = " + to)
+		if (!lines.length) continue
+		const separator = field.value && !field.value.endsWith("\n") ? "\n" : ""
+		field.value += separator + lines.join("\n")
+	}
+})
+
+function showUnconfirmedGlossary(current) {
+	current.code = null
+	renderCodeResult()
+	setCopy(byId("admin-error"), "glossaryUnconfirmed")
+}
+
 byId("create-code").addEventListener("click", async () => {
 	const current = session
 	if (!checkSession(current)) return
+	const entries = readGlossary()
+	if (!entries) return
+	setGlossaryBusy(true)
 	const button = byId("create-code")
 	const errorText = byId("admin-error")
 	button.disabled = true
 	setCopy(button, "creating")
 	setCopy(errorText, "")
 	try {
-		const result = await post("/api/admin/codes", { token: current.token, signal: current.controller.signal })
+		const result = await post("/api/admin/codes", {
+			token: current.token, signal: current.controller.signal,
+			data: entries.length ? { glossary: entries } : undefined,
+		})
 		if (!checkSession(current)) return
 		if (typeof result?.code !== "string" || !/^[A-Za-z0-9]{6}$/.test(result.code) || !Number.isFinite(result.expiresAt)) {
 			throw new ApiError(502)
 		}
-		current.code = result
-		byId("created-code").textContent = result.code
-		renderCodeExpiry()
+		if (entries.length && result.glossaryCount !== entries.length) return showUnconfirmedGlossary(current)
+		current.code = { code: result.code, expiresAt: result.expiresAt, glossaryCount: entries.length }
+		clearGlossary()
 		setCopy(byId("copy-code").querySelector("span"), "copyCode")
-		byId("code-result").hidden = false
+		renderCodeResult()
 	} catch (error) {
 		if (!checkSession(current)) return
 		if (error.status === 401) closeSession("login", "adminExpired")
+		else if (entries.length && error.status === 413) showUnconfirmedGlossary(current)
 		else setCopy(errorText, requestError(error))
 	} finally {
 		if (session === current) {
+			setGlossaryBusy(false)
 			button.disabled = false
 			setCopy(button, current.code ? "createAnother" : "createCode")
 		}
@@ -465,6 +556,18 @@ function appendDelta(line, text, language) {
 	return line
 }
 
+function updateCorrections(drafts, { lines, stable }, language) {
+	const follow = followsCaptions()
+	while (drafts.length > lines.length) drafts.pop().remove()
+	for (const [index, text] of lines.entries()) {
+		const line = drafts[index]
+		if (!line) drafts.push(addCaption(text, language))
+		else if (line.textContent !== text) line.textContent = text
+	}
+	if (follow) captionScroll.scrollTop = captionScroll.scrollHeight
+	return drafts.slice(stable)
+}
+
 function connectStream(run) {
 	run.phase = "connecting"
 	setMicPhase(run.phase)
@@ -479,6 +582,8 @@ function connectStream(run) {
 	}
 	const { socket } = run
 	const timer = setTimeout(fail, 18_000)
+	const correct = run.mode === "realtime" && realtimeCorrections(run.session.glossary, run.language)
+	let drafts = []
 	let line
 	return new Promise(resolve => {
 		signal.addEventListener("abort", () => {
@@ -508,6 +613,7 @@ function connectStream(run) {
 				}
 				if (typeof text !== "string") return fail()
 				if (type === "caption") addCaption(text, run.language)
+				else if (type === "delta" && correct) drafts = updateCorrections(drafts, correct(text), run.language)
 				else if (type === "delta") line = appendDelta(line, text, run.language)
 				else fail()
 			} catch {

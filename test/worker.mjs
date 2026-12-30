@@ -7,7 +7,7 @@ const durableObjects = Object.fromEntries((config.durable_objects?.bindings ?? [
 ))
 
 export function workerOptions({ bindings, outboundService, now, https = false }) {
-	const modules = [config.main, ...globSync("server/*.mjs")].map(path => ({ type: "ESModule", path }))
+	const modules = [config.main, "site/glossary.mjs", ...globSync("server/*.mjs")].map(path => ({ type: "ESModule", path }))
 	if (now !== undefined) {
 		modules.unshift({
 			type: "ESModule",

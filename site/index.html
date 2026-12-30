@@ -115,12 +115,25 @@
 						<p data-copy="codeResultLabel">Meeting access code</p>
 						<code id="created-code"></code>
 						<p id="code-expiry"></p>
+						<p id="glossary-saved"></p>
 					</div>
 					<button type="button" class="outline" id="copy-code">
 						<svg class="icon" aria-hidden="true"><use href="#copy"/></svg>
 						<span data-copy="copyCode">Copy code</span>
 					</button>
 				</div>
+				<details id="glossary">
+					<summary data-copy="glossary">Realtime Translate glossary (optional)</summary>
+					<p id="glossary-help" data-copy="glossaryHelp">For the next code, enter one pair per line. Use caption text = preferred wording. Up to 50 pairs, 64 characters per phrase.</p>
+					<button type="button" class="outline" id="add-hwmr" data-copy="addHwmr" aria-describedby="glossary-hwmr-help">Add HWMR terms</button>
+					<p id="glossary-hwmr-help" data-copy="glossaryHwmrHelp">Review or edit suggestions from Holy Word for Morning Revival. Your entries take priority.</p>
+					<p id="glossary-error" class="error" role="alert"></p>
+					<label class="field-label" for="glossary-en" data-copy="glossaryEnglish">English captions</label>
+					<textarea class="field" id="glossary-en" lang="en" rows="4" placeholder="triune god = Triune God" autocomplete="off" spellcheck="false" aria-describedby="glossary-help glossary-privacy glossary-error"></textarea>
+					<label class="field-label" for="glossary-zh" data-copy="glossaryChinese">Chinese captions</label>
+					<textarea class="field" id="glossary-zh" lang="zh" rows="4" placeholder="教会生活 = 召会生活" autocomplete="off" spellcheck="false" aria-describedby="glossary-help glossary-privacy glossary-error"></textarea>
+					<p id="glossary-privacy" data-copy="glossaryPrivacy">Anyone with this code can read the pairs. Leave out private notes. Bread never sends the glossary to OpenAI.</p>
+				</details>
 				<button type="button" class="primary" id="create-code" data-copy="createCode">Generate code</button>
 				<p id="admin-error" class="error" role="alert"></p>
 			</div>

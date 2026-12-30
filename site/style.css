@@ -83,7 +83,7 @@ nav {
 	gap: 26px;
 }
 
-button, input, select { font: inherit; }
+button, input, textarea, select { font: inherit; }
 
 button {
 	display: inline-flex;
@@ -99,7 +99,7 @@ button {
 
 button:disabled { cursor: wait; opacity: .76; }
 
-:where(button, input, select, [tabindex]):focus-visible {
+:where(button, input, textarea, summary, select, [tabindex]):focus-visible {
 	outline: 2px solid var(--green);
 	outline-offset: 3px;
 }
@@ -347,6 +347,22 @@ p { margin: 0; }
 
 .secondary .field + .primary { margin-top: 16px; }
 
+#glossary {
+	margin-bottom: 16px;
+	padding: 12px 14px;
+	border: 1px solid var(--border);
+	border-radius: 14px;
+	background: var(--surface);
+	text-align: start;
+}
+
+#glossary summary { cursor: pointer; font-weight: 600; }
+#glossary p:not(.error) { margin-top: 10px; color: var(--muted); font-size: 14px; }
+#add-hwmr { margin-top: 12px; max-width: 100%; white-space: normal; }
+#glossary label { margin-top: 12px; }
+#glossary textarea { display: block; resize: vertical; }
+#glossary textarea[aria-invalid] { border-color: var(--error); }
+
 .code-result {
 	display: grid;
 	justify-items: center;
@@ -368,7 +384,7 @@ p { margin: 0; }
 	overflow-wrap: anywhere;
 }
 
-#code-expiry { font-size: 14px; }
+#code-expiry, #glossary-saved { font-size: 14px; }
 
 .meeting {
 	display: flex;

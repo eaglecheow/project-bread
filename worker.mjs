@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers"
 import { caption, LANGUAGES, MAX_WAV_BYTES } from "./server/caption.mjs"
 import { streamCaptions } from "./server/stream.mjs"
+import { glossaryProblem } from "./site/glossary.mjs"
 
 const minute = 60_000
 const hour = 60 * minute
@@ -24,6 +25,10 @@ export class Meeting extends DurableObject {
 			);
 			CREATE INDEX IF NOT EXISTS expiration ON access(expiresAt)
 		`)
+		const columns = this.sql.exec("PRAGMA table_info(access)")
+		if (![...columns].some(column => column.name === "glossary")) {
+			this.sql.exec("ALTER TABLE access ADD COLUMN glossary TEXT")
+		}
 	}
 
 	#throttle(...limits) {
@@ -49,7 +54,7 @@ export class Meeting extends DurableObject {
 		return { token, expiresAt, serverTime: Date.now() }
 	}
 
-	async authorize(path, client, credential) {
+	async authorize(path, client, credential, glossary) {
 		const now = Date.now()
 		this.sql.exec("DELETE FROM access WHERE expiresAt <= ?", now)
 
@@ -62,9 +67,11 @@ export class Meeting extends DurableObject {
 		if (path === "/api/join") {
 			const limited = this.#throttle(["join", 120], ["join:" + client, 60])
 			if (limited) return limited
-			const [code] = this.sql.exec("SELECT expiresAt FROM access WHERE id = ?", "code:" + credential)
+			const [code] = this.sql.exec("SELECT expiresAt, glossary FROM access WHERE id = ?", "code:" + credential)
 			if (!code) return unauthorized
-			return this.#session("member", code.expiresAt)
+			const member = await this.#session("member", code.expiresAt)
+			if (code.glossary) member.glossary = JSON.parse(code.glossary)
+			return member
 		}
 
 		const member = path === "/api/captions" || path === "/api/stream"
@@ -84,12 +91,14 @@ export class Meeting extends DurableObject {
 		const limited = this.#throttle(["codes", 12, hour])
 		if (limited) return limited
 		const expiresAt = now + 3 * hour
+		const glossaryCount = glossary?.length ?? 0
 		for (;;) {
 			const bytes = crypto.getRandomValues(new Uint8Array(6))
 			const code = Array.from(bytes, byte => alphabet[byte & 31]).join("")
 			const id = "code:" + (await digest(code)).toHex()
-			const issued = this.sql.exec("INSERT OR IGNORE INTO access (id, expiresAt) VALUES (?, ?)", id, expiresAt)
-			if (issued.rowsWritten) return { code, expiresAt }
+			const issued = this.sql.exec("INSERT OR IGNORE INTO access (id, expiresAt, glossary) VALUES (?, ?, ?)",
+				id, expiresAt, glossaryCount ? JSON.stringify(glossary) : null)
+			if (issued.rowsWritten) return glossaryCount ? { code, expiresAt, glossaryCount } : { code, expiresAt }
 		}
 	}
 }
@@ -118,12 +127,18 @@ async function readBody(request, limit) {
 
 async function authorize(request, env, path, body, token) {
 	const meeting = env.MEETING.getByName("church")
-	if (contentTypes.get(path) === "application/json") {
+	if (contentTypes.get(path) === "application/json" || (path === "/api/admin/codes" && body.byteLength)) {
 		let data
 		try {
 			data = JSON.parse(new TextDecoder().decode(body))
 		} catch {
 			return invalid
+		}
+		if (path === "/api/admin/codes") {
+			if (!data || typeof data !== "object" || Array.isArray(data)) return invalid
+			const { glossary = [], ...extra } = data
+			if (Object.keys(extra).length || glossaryProblem(glossary)) return invalid
+			return meeting.authorize(path, null, (await digest(token)).toHex(), glossary)
 		}
 		const client = (await digest(request.headers.get("CF-Connecting-IP") || "local")).toHex()
 		if (path === "/api/admin/login") {
@@ -182,8 +197,10 @@ export default {
 			const lang = url.searchParams.get("lang")
 			if (expected && type !== expected) return json({ error: "unsupported_media_type" }, 415)
 			if (audio && !Object.hasOwn(LANGUAGES, lang)) return json(invalid, 400)
-			const body = await readBody(request, audio ? MAX_WAV_BYTES : 1024)
+			const issue = path === "/api/admin/codes"
+			const body = await readBody(request, audio ? MAX_WAV_BYTES : issue ? 32_768 : 1024)
 			if (!body) return json({ error: "too_large" }, 413)
+			if (issue && body.byteLength && type !== "application/json") return json({ error: "unsupported_media_type" }, 415)
 			const result = await authorize(request, env, path, body, token)
 			if (result.retryAfter) {
 				headers["Retry-After"] = String(result.retryAfter)
