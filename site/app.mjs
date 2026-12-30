@@ -388,6 +388,12 @@ addHwmr.addEventListener("click", () => {
 	}
 })
 
+function showUnconfirmedGlossary(current) {
+	current.code = null
+	renderCodeResult()
+	setCopy(byId("admin-error"), "glossaryUnconfirmed")
+}
+
 byId("create-code").addEventListener("click", async () => {
 	const current = session
 	if (!checkSession(current)) return
@@ -408,12 +414,7 @@ byId("create-code").addEventListener("click", async () => {
 		if (typeof result?.code !== "string" || !/^[A-Za-z0-9]{6}$/.test(result.code) || !Number.isFinite(result.expiresAt)) {
 			throw new ApiError(502)
 		}
-		if (entries.length && result.glossaryCount !== entries.length) {
-			current.code = null
-			renderCodeResult()
-			setCopy(errorText, "glossaryUnconfirmed")
-			return
-		}
+		if (entries.length && result.glossaryCount !== entries.length) return showUnconfirmedGlossary(current)
 		current.code = { code: result.code, expiresAt: result.expiresAt, glossaryCount: entries.length }
 		clearGlossary()
 		setCopy(byId("copy-code").querySelector("span"), "copyCode")
@@ -421,6 +422,7 @@ byId("create-code").addEventListener("click", async () => {
 	} catch (error) {
 		if (!checkSession(current)) return
 		if (error.status === 401) closeSession("login", "adminExpired")
+		else if (entries.length && error.status === 413) showUnconfirmedGlossary(current)
 		else setCopy(errorText, requestError(error))
 	} finally {
 		if (session === current) {

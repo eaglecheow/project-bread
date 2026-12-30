@@ -478,6 +478,16 @@ test("a host keeps the draft when the server does not confirm the glossary", asy
 	await button(page, "Generate code").click()
 	await page.getByText("1 glossary pair saved", { exact: true }).waitFor()
 	assert.equal(await en.inputValue(), "")
+	await page.getByText("Realtime Translate glossary (optional)").click()
+	await button(page, "Add HWMR terms").click()
+	await page.route("**/api/admin/codes", route => route.fulfill({
+		headers: { "Access-Control-Allow-Origin": new URL(url).origin },
+		status: 413, json: { error: "too_large" },
+	}), { times: 1 })
+	await button(page, "Generate another code").click()
+	await page.getByText(/couldn’t confirm the glossary/).waitFor()
+	assert.equal(await button(page, "Copy code").isVisible(), false)
+	assert.match(await en.inputValue(), /triune god = Triune God/)
 	await button(page, "Sign out").click()
 	assert.equal(await page.getByText("1 glossary pair saved", { exact: true }).count(), 0)
 })
