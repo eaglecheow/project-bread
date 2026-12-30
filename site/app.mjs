@@ -386,10 +386,22 @@ function changeCaptionSize(step) {
 	const size = captionSizes.indexOf(captionLog.dataset.size) + step
 	if (size < 0 || size >= captionSizes.length) return
 	const follow = followsCaptions()
+	const viewportTop = captionScroll.getBoundingClientRect().top + captionScroll.clientTop
+	const anchor = follow ? null : [...captionLog.children].find(
+		(line) => line.getBoundingClientRect().bottom > viewportTop,
+	)
+	const anchorTop = anchor?.getBoundingClientRect().top
 	captionLog.dataset.size = captionSizes[size]
 	decreaseCaptionSize.setAttribute("aria-disabled", String(size === 0))
 	increaseCaptionSize.setAttribute("aria-disabled", String(size === captionSizes.length - 1))
 	if (follow) captionScroll.scrollTop = captionScroll.scrollHeight
+	else if (anchor) {
+		const { top, bottom } = anchor.getBoundingClientRect()
+		const previousBottom = anchor.previousElementSibling?.getBoundingClientRect().bottom ?? -Infinity
+		const minShift = Math.ceil(previousBottom - viewportTop)
+		const maxShift = bottom - viewportTop - 1
+		captionScroll.scrollTop += Math.max(minShift, Math.min(top - anchorTop, maxShift))
+	}
 }
 
 decreaseCaptionSize.addEventListener("click", () => changeCaptionSize(-1))
