@@ -29,7 +29,7 @@ Both streaming modes send audio during pauses. Stop the microphone during breaks
 ### Correct church terms in Realtime Translate
 
 1. Sign in as a host and open the [Realtime Translate glossary](docs/glossary.png) before generating a code.
-2. Choose **Add HWMR terms** for suggestions based on the [2026 English and Simplified Chinese editions](docs/hwmr-terms.md) of *Holy Word for Morning Revival*. Edit or remove any lines. Your existing entries take priority.
+2. Choose **Add HWMR terms** to review 47 [English and Simplified Chinese suggestions](docs/hwmr-terms.md) from *Holy Word for Morning Revival* and the related *Morning Watch* readings. Your existing entries take priority. If you need more than three additional pairs, add the suggestions first and remove any lines you won’t use.
 3. To add your own corrections, put the caption you saw on the left and the wording you prefer on the right. Use one line per pair, such as `life giving spirit = life-giving Spirit` under **English captions** or `教会生活 = 召会生活` under **Chinese captions**. You can also paste two tab-separated columns. Both fields share a limit of 50 pairs, with up to 64 characters per phrase.
 4. Choose **Generate code**. Check the saved count before sharing the code. Each new code starts with an empty editor.
 
