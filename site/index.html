@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta name="api-origin" content="">
+	<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'; form-action 'none'">
+	<title>Bread</title>
+	<link rel="icon" href="./icon.svg" type="image/svg+xml">
+	<link rel="stylesheet" href="./style.css">
+	<script type="module" src="./app.mjs"></script>
+</head>
+<body>
+	<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+		<symbol id="globe" viewBox="0 0 24 24">
+			<circle cx="12" cy="12" r="9.7"/><ellipse cx="12" cy="12" rx="4.3" ry="9.7"/><path d="M3 12h18"/>
+		</symbol>
+		<symbol id="lock" viewBox="0 0 24 24">
+			<rect x="5" y="10" width="14" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/>
+		</symbol>
+		<symbol id="chevron" viewBox="0 0 18 18">
+			<path d="m4 6 5 5 5-5"/>
+		</symbol>
+		<symbol id="arrow" viewBox="0 0 24 24">
+			<path d="M4 12h16m-7-7 7 7-7 7"/>
+		</symbol>
+		<symbol id="mic-off" viewBox="0 0 24 24">
+			<path d="M16 10V6a4 4 0 0 0-8 0v.5M8 11v1a4 4 0 0 0 5.5 3.7M4 11v1a8 8 0 0 0 13.5 5.8M20 11v1a8 8 0 0 1-.3 2.2M12 20v2m-3 0h6M2 2l20 20"/>
+		</symbol>
+		<symbol id="mic" viewBox="0 0 24 24">
+			<rect x="8" y="2" width="8" height="14" rx="4"/><path d="M4 11v1a8 8 0 0 0 16 0v-1m-8 9v2m-3 0h6"/>
+		</symbol>
+		<symbol id="stop" viewBox="0 0 24 24">
+			<rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/>
+		</symbol>
+		<symbol id="copy" viewBox="0 0 24 24">
+			<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 4H6a2 2 0 0 0-2 2v10"/>
+		</symbol>
+		<symbol id="wheat-wave" viewBox="0 0 132 54">
+			<path stroke="#28644a" stroke-width="5.8" stroke-linecap="round" d="M36 25v4 M46 19v16 M56 11v32 M66 20v14 M76 7v40 M86 15v24 M96 24v6"/>
+			<g id="wheat" fill="#df9d33"><path d="M21 39Q5 38 3 28Q17 28 21 39M22 34Q22 21 27 21Q29 28 22 34M19 25Q5 13 9 8Q18 10 19 25M28 44Q18 40 12 45Q21 50 28 44"/></g>
+			<use href="#wheat" transform="translate(132) scale(-1 1)"/>
+		</symbol>
+	</svg>
+
+	<header>
+		<div class="wordmark"><img src="./icon.svg" alt="" width="43" height="42">Bread</div>
+		<nav data-label="navigation" aria-label="Main navigation">
+			<div class="language-switch">
+				<svg class="icon" aria-hidden="true"><use href="#globe"/></svg>
+				<span id="interface-choice" aria-hidden="true">English</span>
+				<svg class="icon chevron" aria-hidden="true"><use href="#chevron"/></svg>
+				<select id="interface-language" data-label="interfaceLanguage" aria-label="Interface language">
+					<option value="en" lang="en">English</option>
+					<option value="zh-Hans" lang="zh-Hans">简体中文</option>
+				</select>
+			</div>
+			<button type="button" class="outline" id="open-admin">
+				<svg class="icon" aria-hidden="true"><use href="#lock"/></svg>
+				<span data-copy="adminLogin">Admin login</span>
+			</button>
+			<button type="button" class="outline" id="back-to-join" hidden data-copy="backToJoin">Back to join</button>
+			<button type="button" class="outline" id="sign-out" hidden data-copy="signOut">Sign out</button>
+			<button type="button" class="outline" id="leave-meeting" hidden data-copy="leaveMeeting">Leave meeting</button>
+		</nav>
+	</header>
+
+	<main>
+		<section id="join-view" class="lobby" aria-labelledby="join-heading">
+			<svg class="sprig" width="132" height="54" viewBox="0 0 132 54" fill="none" aria-hidden="true">
+				<use href="#wheat-wave"/>
+			</svg>
+			<h1 id="join-heading" tabindex="-1" data-copy="joinHeading">Join a meeting</h1>
+			<p id="join-instructions" data-copy="joinInstructions">Enter your 6-character access code to read live captions in your language.</p>
+			<form id="join-form" method="post" autocomplete="off" novalidate>
+				<div class="code-field">
+					<label class="sr-only" for="access-code" data-copy="codeLabel">6-character access code</label>
+					<div class="code-slots" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+					<input id="access-code" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="join-instructions join-error" required>
+				</div>
+				<button type="submit" class="primary" id="join-submit">
+					<span data-copy="joinMeeting">Join meeting</span>
+					<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg>
+				</button>
+				<p id="join-error" class="error" role="alert"></p>
+			</form>
+			<p class="privacy">
+				<svg class="icon" aria-hidden="true"><use href="#mic-off"/></svg>
+				<span data-copy="lobbyPrivacy">Your microphone stays off until you start.</span>
+			</p>
+		</section>
+
+		<section id="login-view" class="lobby secondary" aria-labelledby="login-heading" hidden>
+			<div class="lobby-emblem"><svg class="icon" aria-hidden="true"><use href="#lock"/></svg></div>
+			<h1 id="login-heading" tabindex="-1" data-copy="adminLogin">Admin login</h1>
+			<p data-copy="loginInstructions">Sign in to create a meeting access code.</p>
+			<form id="login-form" method="post" autocomplete="off" novalidate>
+				<label class="field-label" for="admin-password" data-copy="password">Admin password</label>
+				<input class="field" id="admin-password" type="password" autocomplete="off" aria-describedby="login-error" required>
+				<button type="submit" class="primary" id="login-submit">
+					<span data-copy="signIn">Sign in</span>
+					<svg class="icon" aria-hidden="true"><use href="#arrow"/></svg>
+				</button>
+				<p id="login-error" class="error" role="alert"></p>
+			</form>
+		</section>
+
+		<section id="admin-view" class="lobby secondary" aria-labelledby="admin-heading" hidden>
+			<div class="lobby-emblem"><svg class="icon" aria-hidden="true"><use href="#lock"/></svg></div>
+			<h1 id="admin-heading" tabindex="-1" data-copy="meetingAccess">Meeting access</h1>
+			<p data-copy="codeLifetime">Each code lasts 3 hours. Creating another code keeps earlier codes active until they expire.</p>
+			<div class="admin-controls">
+				<div class="code-result" id="code-result" hidden>
+					<div role="status">
+						<p data-copy="codeResultLabel">Meeting access code</p>
+						<code id="created-code"></code>
+						<p id="code-expiry"></p>
+					</div>
+					<button type="button" class="outline" id="copy-code">
+						<svg class="icon" aria-hidden="true"><use href="#copy"/></svg>
+						<span data-copy="copyCode">Copy code</span>
+					</button>
+				</div>
+				<button type="button" class="primary" id="create-code" data-copy="createCode">Generate code</button>
+				<p id="admin-error" class="error" role="alert"></p>
+			</div>
+		</section>
+
+		<section id="meeting-view" class="meeting" aria-labelledby="meeting-heading" hidden>
+			<div class="meeting-title">
+				<h1 id="meeting-heading" tabindex="-1" data-copy="liveCaptions">Live captions</h1>
+				<div class="caption-tools">
+					<div class="caption-language">
+						<label class="field-label" for="caption-language" data-copy="captionLanguage">Caption language</label>
+						<select class="field" id="caption-language">
+							<option value="en" lang="en">English</option>
+							<option value="zh-Hans" lang="zh-Hans">简体中文</option>
+							<option value="zh-Hant" lang="zh-Hant">繁體中文</option>
+							<option value="ms" lang="ms">Bahasa Melayu</option>
+						</select>
+					</div>
+					<div class="caption-size">
+						<button type="button" id="decrease-caption-size" data-label="decreaseCaptionSize" aria-label="Decrease caption size">A−</button>
+						<button type="button" id="increase-caption-size" data-label="increaseCaptionSize" aria-label="Increase caption size">A+</button>
+					</div>
+				</div>
+			</div>
+			<div class="caption-scroll" id="caption-scroll" tabindex="0" role="region" data-label="captionHistory" aria-label="Caption history">
+				<div class="caption-placeholder" id="caption-placeholder">
+					<svg class="sprig" width="132" height="54" viewBox="0 0 132 54" fill="none" aria-hidden="true"><use href="#wheat-wave"/></svg>
+					<p data-copy="captionsStopped">Start the microphone and allow access to see captions.</p>
+				</div>
+				<div id="captions" data-size="standard" role="log" aria-live="polite" aria-relevant="additions" data-label="liveCaptions" aria-label="Live captions"></div>
+			</div>
+			<div class="meeting-footer">
+				<div class="meeting-details">
+					<p class="mic-status" id="mic-status" role="status" data-copy="stopped">Microphone off</p>
+					<p class="privacy" id="meeting-privacy" data-copy="meetingPrivacy">Get everyone’s consent before starting. Bread sends audio clips to OpenAI for captions.</p>
+				</div>
+				<button type="button" class="primary mic-button" id="mic-button" aria-describedby="meeting-privacy">
+					<svg class="icon" aria-hidden="true"><use href="#mic"/></svg>
+					<span data-copy="startMic">Start microphone</span>
+				</button>
+			</div>
+			<p id="meeting-error" class="error" role="alert"></p>
+		</section>
+	</main>
+</body>
+</html>

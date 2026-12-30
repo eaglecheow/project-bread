@@ -1,12 +1,198 @@
-export default {
-	fetch(request, env) {
-		if (request.method !== "GET" || new URL(request.url).pathname !== "/health") {
-			return new Response("Not found", { status: 404 })
+import { DurableObject } from "cloudflare:workers"
+import { caption, LANGUAGES, MAX_WAV_BYTES } from "./server/caption.mjs"
+
+const minute = 60_000
+const hour = 60 * minute
+const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+const invalid = { error: "invalid_request" }
+const unauthorized = { error: "unauthorized" }
+const errorStatus = { invalid_request: 400, unauthorized: 401, rate_limited: 429 }
+
+async function digest(value) {
+	const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))
+	return new Uint8Array(hash)
+}
+
+export class Meeting extends DurableObject {
+	constructor(ctx, env) {
+		super(ctx, env)
+		this.sql = ctx.storage.sql
+		this.sql.exec(`
+			CREATE TABLE IF NOT EXISTS access (
+				id TEXT PRIMARY KEY, expiresAt INTEGER NOT NULL, uses INTEGER DEFAULT 1
+			);
+			CREATE INDEX IF NOT EXISTS expiration ON access(expiresAt)
+		`)
+	}
+
+	#throttle(...limits) {
+		const now = Date.now()
+		for (const [id, max] of limits) {
+			const [row] = this.sql.exec("SELECT uses, expiresAt FROM access WHERE id = ?", "limit:" + id)
+			if (row && row.uses >= max) {
+				return { error: "rate_limited", retryAfter: Math.ceil((row.expiresAt - now) / 1000) }
+			}
+		}
+		for (const [id, , duration = minute] of limits) {
+			this.sql.exec(`
+				INSERT INTO access (id, expiresAt) VALUES (?, ?)
+				ON CONFLICT(id) DO UPDATE SET uses = uses + 1
+			`, "limit:" + id, now + duration)
+		}
+	}
+
+	async #session(role, expiresAt) {
+		const token = crypto.randomUUID()
+		const id = role + ":" + (await digest(token)).toHex()
+		this.sql.exec("INSERT INTO access (id, expiresAt) VALUES (?, ?)", id, expiresAt)
+		return { token, expiresAt, serverTime: Date.now() }
+	}
+
+	async authorize(path, client, credential) {
+		const now = Date.now()
+		this.sql.exec("DELETE FROM access WHERE expiresAt <= ?", now)
+
+		if (path === "/api/admin/login") {
+			const limited = this.#throttle(["login", 30], ["login:" + client, 6])
+			if (limited) return limited
+			if (!credential) return unauthorized
+			return this.#session("admin", now + 3 * hour)
+		}
+		if (path === "/api/join") {
+			const limited = this.#throttle(["join", 120], ["join:" + client, 60])
+			if (limited) return limited
+			const [code] = this.sql.exec("SELECT expiresAt FROM access WHERE id = ?", "code:" + credential)
+			if (!code) return unauthorized
+			return this.#session("member", code.expiresAt)
 		}
 
-		return Response.json(
-			{ keyConfigured: Boolean(env.OPENAI_API_KEY) },
-			{ headers: { "Cache-Control": "no-store" } },
-		)
+		const member = path === "/api/captions"
+		const id = (member ? "member:" : "admin:") + credential
+		const [session] = this.sql.exec("SELECT 1 FROM access WHERE id = ?", id)
+		if (!session) return unauthorized
+		if (member) {
+			return this.#throttle(
+				[id, 30], ["captions", 360], ["daily", this.env.DAILY_CAPTION_LIMIT, 24 * hour],
+			) ?? { ok: true }
+		}
+		if (path === "/api/admin/logout") {
+			this.sql.exec("DELETE FROM access WHERE id = ?", id)
+			return { ok: true }
+		}
+		if (path !== "/api/admin/codes") return unauthorized
+		const limited = this.#throttle(["codes", 12, hour])
+		if (limited) return limited
+		const expiresAt = now + 3 * hour
+		for (;;) {
+			const bytes = crypto.getRandomValues(new Uint8Array(6))
+			const code = Array.from(bytes, byte => alphabet[byte & 31]).join("")
+			const id = "code:" + (await digest(code)).toHex()
+			const issued = this.sql.exec("INSERT OR IGNORE INTO access (id, expiresAt) VALUES (?, ?)", id, expiresAt)
+			if (issued.rowsWritten) return { code, expiresAt }
+		}
+	}
+}
+
+const contentTypes = new Map([
+	["/api/admin/login", "application/json"],
+	["/api/admin/codes", null],
+	["/api/admin/logout", null],
+	["/api/join", "application/json"],
+	["/api/captions", "audio/wav"],
+])
+
+async function readBody(request, limit) {
+	if (Number(request.headers.get("Content-Length")) > limit) return null
+	const bytes = new Uint8Array(limit)
+	let size = 0
+	if (request.body) {
+		for await (const chunk of request.body) {
+			if (size + chunk.length > limit) return null
+			bytes.set(chunk, size)
+			size += chunk.length
+		}
+	}
+	return bytes.buffer.slice(0, size)
+}
+
+async function authorize(request, env, path, body, token) {
+	const meeting = env.MEETING.getByName("church")
+	if (contentTypes.get(path) === "application/json") {
+		let data
+		try {
+			data = JSON.parse(new TextDecoder().decode(body))
+		} catch {
+			return invalid
+		}
+		const client = (await digest(request.headers.get("CF-Connecting-IP") || "local")).toHex()
+		if (path === "/api/admin/login") {
+			const valid = typeof data?.password === "string" &&
+				crypto.subtle.timingSafeEqual(await digest(data.password), await digest(env.ADMIN_PASSWORD))
+			return meeting.authorize(path, client, valid)
+		}
+		const code = typeof data?.code === "string" && /^[a-z0-9]{6}$/i.test(data.code)
+			? (await digest(data.code.toUpperCase())).toHex()
+			: null
+		return meeting.authorize(path, client, code)
+	}
+	return meeting.authorize(path, null, (await digest(token)).toHex())
+}
+
+export default {
+	async fetch(request, env) {
+		const url = new URL(request.url)
+		const path = url.pathname
+		const key = env.OPENAI_API_KEY?.trim() || env.OPENAI_API_KEY_TEST?.trim()
+		const headers = { "Cache-Control": "no-store", Vary: "Origin" }
+		const json = (body, status = 200) => Response.json(body, { headers, status })
+		if (request.method === "GET" && path === "/health") return json({ keyConfigured: Boolean(key) })
+		const expected = contentTypes.get(path)
+		if (expected === undefined) return json({ error: "not_found" }, 404)
+
+		try {
+			const origin = new URL(env.APP_ORIGIN)
+			const local = origin.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname)
+			if (origin.origin !== env.APP_ORIGIN || (origin.protocol !== "https:" && !local) || origin.host.includes("*")) {
+				return json({ error: "misconfigured" }, 503)
+			}
+			if (request.headers.get("Origin") !== origin.origin) return json({ error: "forbidden" }, 403)
+			headers["Access-Control-Allow-Origin"] = origin.origin
+			if (request.method === "OPTIONS") {
+				headers["Access-Control-Allow-Methods"] = "POST"
+				headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+				headers["Access-Control-Max-Age"] = "600"
+				return new Response(null, { status: 204, headers })
+			}
+			if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405)
+			if (!key || !env.ADMIN_PASSWORD?.trim() || !env.MEETING ||
+				!Number.isSafeInteger(env.DAILY_CAPTION_LIMIT) || env.DAILY_CAPTION_LIMIT < 1) {
+				return json({ error: "misconfigured" }, 503)
+			}
+
+			const token = request.headers.get("Authorization")?.match(/^Bearer ([a-f0-9-]{36})$/i)?.[1]
+			if (expected !== "application/json" && !token) return json(unauthorized, 401)
+			const audio = expected === "audio/wav"
+			const type = request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase()
+			const lang = url.searchParams.get("lang")
+			if (expected && type !== expected) return json({ error: "unsupported_media_type" }, 415)
+			if (audio && !Object.hasOwn(LANGUAGES, lang)) return json(invalid, 400)
+			const body = await readBody(request, audio ? MAX_WAV_BYTES : 1024)
+			if (!body) return json({ error: "too_large" }, 413)
+			const result = await authorize(request, env, path, body, token)
+			if (result.retryAfter) {
+				headers["Retry-After"] = String(result.retryAfter)
+				headers["Access-Control-Expose-Headers"] = "Retry-After"
+			}
+			if (result.error) return json(result, errorStatus[result.error])
+			if (!audio) return json(result)
+			try {
+				return json({ text: await caption(body, lang, key) })
+			} catch (error) {
+				if (error instanceof RangeError) return json(invalid, 400)
+				return json({ error: "caption_unavailable" }, 502)
+			}
+		} catch {
+			return json({ error: "unavailable" }, 503)
+		}
 	},
 }

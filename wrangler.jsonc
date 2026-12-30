@@ -1,5 +1,16 @@
 {
 	"name": "project-bread-api",
 	"main": "worker.mjs",
-	"compatibility_date": "2026-05-01"
+	"compatibility_date": "2026-05-01",
+	"secrets": { "required": ["ADMIN_PASSWORD", "OPENAI_API_KEY"] },
+	"vars": {
+		"APP_ORIGIN": "https://eaglecheow.github.io",
+		"DAILY_CAPTION_LIMIT": 18000
+	},
+	"durable_objects": {
+		"bindings": [{ "name": "MEETING", "class_name": "Meeting" }]
+	},
+	"migrations": [
+		{ "tag": "v1", "new_sqlite_classes": ["Meeting"] }
+	]
 }

@@ -1,0 +1,225 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { Miniflare } from "miniflare"
+import { wav } from "./wav.mjs"
+import { workerOptions } from "./worker.mjs"
+
+const origin = "https://eaglecheow.github.io"
+const hour = 3_600_000
+const start = Date.UTC(2026, 11, 30, 2, 13, 45)
+const password = "local-admin-only"
+const key = "fake-provider-key"
+const audio = wav()
+
+function service(t, env = {}, upstream) {
+	const requests = []
+	const options = now => workerOptions({
+		now,
+		bindings: { ADMIN_PASSWORD: password, OPENAI_API_KEY_TEST: key, ...env },
+		outboundService(request) {
+			requests.push(request)
+			if (upstream) return upstream(request)
+			if (request.url.endsWith("/audio/transcriptions")) return Response.json({ text: "早安。" })
+			return Response.json({ choices: [{ message: { content: "Good morning." } }] })
+		},
+	})
+	const worker = new Miniflare(options(start))
+	t.after(() => worker.dispose())
+
+	async function post(path, { token, body, headers, method = "POST", status = 200 } = {}) {
+		const binary = body instanceof ArrayBuffer || body instanceof ReadableStream
+		const response = await worker.dispatchFetch("https://worker.test/api/" + path, {
+			method,
+			duplex: "half",
+			headers: {
+				Origin: origin,
+				"Content-Type": binary ? "audio/wav" : "application/json",
+				...(token && { Authorization: "Bearer " + token }),
+				...headers,
+			},
+			body: binary || typeof body === "string" ? body : JSON.stringify(body),
+		})
+		assert.equal(response.status, status, path + " returned " + response.status)
+		assert.equal(response.headers.get("Cache-Control"), "no-store")
+		if (status === 403) assert.equal(response.headers.get("Access-Control-Allow-Origin"), null)
+		if (status !== 403 && status !== 503) assert.equal(response.headers.get("Access-Control-Allow-Origin"), origin)
+		if (status === 204) return response.headers
+		const value = await response.text()
+		assert.ok(!value.includes(key) && !value.includes(password))
+		if (status === 429) {
+			assert.equal(response.headers.get("Access-Control-Expose-Headers"), "Retry-After")
+			assert.ok(Number(response.headers.get("Retry-After")) > 0)
+		}
+		const json = JSON.parse(value)
+		if (status >= 400) assert.equal(typeof json.error, "string")
+		return json
+	}
+	const login = () => post("admin/login", { body: { password } })
+	const issue = token => post("admin/codes", { token })
+	const join = code => post("join", { body: { code } })
+	const member = async () => join((await issue((await login()).token)).code)
+	return { post, login, issue, join, member, requests, advanceTo: now => worker.setOptions(options(now)) }
+}
+
+test("one shared code keeps its issue deadline across reloads, late joins and a newer meeting", async t => {
+	const { login, issue, join, post, requests, advanceTo } = service(t)
+	const admin = await login()
+	const first = await issue(admin.token)
+	assert.match(first.code, /^[A-Z0-9]{6}$/)
+	assert.equal(first.expiresAt, start + 3 * hour)
+
+	await advanceTo(start + hour)
+	const second = await issue(admin.token)
+	assert.notEqual(first.code, second.code)
+	assert.equal(second.expiresAt, start + 4 * hour)
+	const people = await Promise.all(Array.from({ length: 15 }, () => join(first.code.toLowerCase())))
+	assert.equal(new Set(people.map(p => p.token)).size, people.length)
+	for (const person of people) assert.equal(person.expiresAt, first.expiresAt)
+
+	await advanceTo(first.expiresAt - 1)
+	const late = await join(first.code)
+	assert.equal(late.expiresAt, first.expiresAt)
+	assert.equal(late.serverTime, first.expiresAt - 1)
+	assert.deepEqual(await post("captions?lang=en", { token: late.token, body: audio }), { text: "Good morning." })
+	assert.deepEqual(requests.map(request => request.url), [
+		"https://api.openai.com/v1/audio/transcriptions",
+		"https://api.openai.com/v1/chat/completions",
+	])
+	for (const request of requests) assert.equal(request.headers.get("Authorization"), "Bearer " + key)
+
+	await advanceTo(first.expiresAt)
+	await post("join", { body: { code: first.code }, status: 401 })
+	await post("admin/codes", { token: admin.token, status: 401 })
+	for (const person of [people[0], late]) {
+		await post("captions?lang=en", { token: person.token, body: audio, status: 401 })
+	}
+	assert.equal(requests.length, 2)
+	assert.equal((await join(second.code)).expiresAt, second.expiresAt)
+})
+
+test("members and admins have separate permissions and sign out only revokes this admin", async t => {
+	const { login, issue, join, post, requests } = service(t)
+	await post("admin/login", { body: { password: "wrong" }, status: 401 })
+	await post("admin/codes", { status: 401 })
+	await post("join", { body: { code: "ABC123" }, status: 401 })
+	await post("captions?lang=en", { body: audio, status: 401 })
+	const admin = await login()
+	const other = await login()
+	const { code } = await issue(admin.token)
+	const member = await join(code)
+	for (const path of ["admin/codes", "admin/logout"]) {
+		await post(path, { token: member.token, status: 401 })
+	}
+	await post("captions?lang=en", { body: audio, token: admin.token, status: 401 })
+	await post("admin/logout", { token: admin.token })
+	await post("admin/codes", { token: admin.token, status: 401 })
+	await issue(other.token)
+	await join(code)
+	assert.equal(requests.length, 0)
+})
+
+test("the Pages origin can preflight requests and no other origin can join", async t => {
+	const { post, requests } = service(t)
+	const allowed = await post("captions", { method: "OPTIONS", status: 204 })
+	assert.match(allowed.get("Access-Control-Allow-Methods"), /POST/i)
+	assert.match(allowed.get("Access-Control-Allow-Headers"), /Authorization/i)
+	assert.match(allowed.get("Access-Control-Allow-Headers"), /Content-Type/i)
+	for (const fake of ["null", origin + ".example.com", "https://example.com"]) {
+		await post("join", { headers: { Origin: fake }, body: { code: "ABC123" }, status: 403 })
+	}
+	await post("admin/codes", { method: "GET", status: 405 })
+	await post("join", { body: "{bad", status: 400 })
+	await post("join", { body: { code: "A".repeat(2000) }, status: 413 })
+	assert.equal(requests.length, 0)
+})
+
+test("missing secrets or an unsafe app origin disable the service", async t => {
+	for (const env of [{ ADMIN_PASSWORD: " " }, { OPENAI_API_KEY_TEST: "" }, { DAILY_CAPTION_LIMIT: 0 }, { APP_ORIGIN: "*" }, { APP_ORIGIN: "http://example.org" }]) {
+		const { post, requests } = service(t, env)
+		await post("admin/login", { body: { password }, status: 503 })
+		assert.equal(requests.length, 0)
+	}
+})
+
+test("unsupported languages, malformed and oversized clips never reach OpenAI", async t => {
+	const { post, member, requests } = service(t)
+	const { token } = await member()
+	for (const lang of ["", "de", "constructor", "toString"]) {
+		await post("captions?lang=" + lang, { token, body: audio, status: 400 })
+	}
+	await post("captions?lang=en", { token, body: {}, status: 415 })
+	await post("captions?lang=ms", { token, body: new ArrayBuffer(77), status: 400 })
+	await post("captions?lang=en", { token, body: wav(128_001), status: 413 })
+	const stream = new ReadableStream({
+		start(controller) {
+			controller.enqueue(new Uint8Array(200_000))
+			controller.enqueue(new Uint8Array(60_000))
+			controller.close()
+		},
+	})
+	await post("captions?lang=en", { token, body: stream, status: 413 })
+	assert.deepEqual(await post("captions?lang=zh-Hant", { token, body: wav(1600, 0) }), { text: "" })
+	assert.equal(requests.length, 0)
+})
+
+test("throttled sign-ins cannot consume another network's allowance and limits reset", async t => {
+	const { post, advanceTo, login } = service(t)
+	for (let i = 0; i < 32; i++) {
+		await post("admin/login", { body: { password: "wrong" }, headers: { "CF-Connecting-IP": "203.0.113.31" }, status: i < 6 ? 401 : 429 })
+	}
+	await post("admin/login", { body: { password }, headers: { "CF-Connecting-IP": "203.0.113.32" } })
+	await advanceTo(start + 60_000)
+	await login()
+})
+
+test("one member cannot use the caption allowance of another on the same Wi-Fi", async t => {
+	const { post, login, issue, join, requests, advanceTo } = service(t)
+	const { code } = await issue((await login()).token)
+	const first = await join(code)
+	const second = await join(code)
+	for (let i = 0; i < 30; i++) await post("captions?lang=en", { token: first.token, body: wav(1600, 0) })
+	await post("captions?lang=en", { token: first.token, body: audio, status: 429 })
+	assert.equal(requests.length, 0)
+	await post("captions?lang=en", { token: second.token, body: audio })
+	await advanceTo(start + 60_000)
+	await post("captions?lang=en", { token: first.token, body: audio })
+	assert.equal(requests.length, 4)
+})
+
+test("the production key takes precedence and upstream errors remain private", async t => {
+	const { post, member, requests } = service(t, { OPENAI_API_KEY: "production-placeholder" },
+		() => new Response("provider details", { status: 500 }))
+	const { token } = await member()
+	assert.deepEqual(await post("captions?lang=en", { token, body: audio, status: 502 }), { error: "caption_unavailable" })
+	assert.equal(requests.length, 1)
+	assert.equal(requests[0].headers.get("Authorization"), "Bearer production-placeholder")
+})
+
+test("a daily spending cap covers all members and survives new meetings", async t => {
+	const { post, member, requests, advanceTo } = service(t, { DAILY_CAPTION_LIMIT: 1 })
+	const first = await member()
+	await post("captions?lang=ms", { token: first.token, body: audio })
+	await advanceTo(start + 23 * hour)
+	const another = await member()
+	const limit = await post("captions?lang=en", { token: another.token, body: audio, status: 429 })
+	assert.equal(limit.retryAfter, 3600)
+	assert.equal(requests.length, 2)
+	await advanceTo(start + 24 * hour)
+	await post("captions?lang=en", { token: another.token, body: audio })
+	assert.equal(requests.length, 4)
+})
+
+test("code creation and repeated guesses are bounded even with parallel requests", async t => {
+	const { login, issue, post, join, advanceTo } = service(t)
+	const { token } = await login()
+	const codes = await Promise.all(Array.from({ length: 12 }, () => issue(token)))
+	assert.equal(new Set(codes.map(c => c.code)).size, 12)
+	await post("admin/codes", { token, status: 429 })
+	await Promise.all(Array.from({ length: 60 }, () => post("join", {
+		body: { code: "000000" }, status: 401,
+	})))
+	await post("join", { body: { code: codes[0].code }, status: 429 })
+	await advanceTo(start + hour)
+	await join(codes[0].code)
+	await issue(token)
+})
