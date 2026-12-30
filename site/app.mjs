@@ -5,6 +5,13 @@ const byId = (id) => document.getElementById(id)
 const apiOrigin = document.querySelector("meta[name=api-origin]").content || location.origin
 const interfaceSelect = byId("interface-language")
 const captionLanguage = byId("caption-language")
+const captionMode = byId("caption-mode")
+const languages = [...captionLanguage.options]
+const chinese = new Option("中文", "zh")
+chinese.lang = "zh"
+const directLanguages = [
+	captionLanguage.querySelector('[value="en"]'), chinese, captionLanguage.querySelector('[value="ms"]'),
+]
 const accessCode = byId("access-code")
 const password = byId("admin-password")
 const slots = [...document.querySelectorAll(".code-slots span")]
@@ -41,6 +48,7 @@ const authentication = {
 const micLabels = {
 	stopped: { button: "startMic", placeholder: "captionsStopped" },
 	starting: { button: "cancelMic", placeholder: "captionsStarting" },
+	connecting: { button: "cancelMic", placeholder: "captionsConnecting" },
 	listening: { button: "stopMic", placeholder: "captionsListening" },
 	finishing: { button: "finishingButton", placeholder: "captionsFinishing" },
 }
@@ -230,6 +238,8 @@ function closeSession(view = "join", error = "", focus = true) {
 	captionLog.replaceChildren()
 	captionScroll.scrollTop = 0
 	captionPlaceholder.hidden = false
+	captionMode.value = "standard"
+	updateMode()
 	captionLanguage.value = interfaceSelect.value
 	byId("code-result").hidden = true
 	byId("created-code").textContent = ""
@@ -352,7 +362,23 @@ byId("copy-code").addEventListener("click", async () => {
 	}
 })
 
+function updateMode() {
+	const mode = captionMode.value
+	const language = captionLanguage.value
+	const direct = mode === "realtime"
+	if (direct && language.startsWith("zh-")) session.script = language
+	captionLanguage.replaceChildren(...(direct ? directLanguages : languages))
+	captionLanguage.value = language
+	if (direct && language.startsWith("zh-")) captionLanguage.value = "zh"
+	if (!direct && language === "zh") captionLanguage.value = session?.script ?? "zh-Hans"
+	setCopy(byId("meeting-privacy"), mode === "standard" ? "meetingPrivacy" : mode + "Privacy")
+}
+
+captionMode.addEventListener("change", updateMode)
+
 function setMicPhase(phase) {
+	captionMode.disabled = phase !== "stopped"
+	captionLanguage.disabled = captionMode.disabled && captionMode.value !== "standard"
 	const labels = micLabels[phase]
 	const status = byId("mic-status")
 	status.dataset.phase = phase
@@ -423,6 +449,72 @@ function addCaption(text, language) {
 	captionPlaceholder.hidden = true
 	captionLog.append(line)
 	captionScroll.scrollTop = follow ? captionScroll.scrollHeight : top - removedHeight
+	return line
+}
+
+function appendDelta(line, text, language) {
+	const previous = line?.textContent ?? ""
+	const newSentence = /[.!?。！？]["”’」』]*\s*$/u.test(previous) && /[\p{L}\p{N}]/u.test(text)
+	const decimal = /\d\.$/.test(previous) && /^\d/.test(text)
+	if (!line || (newSentence && !decimal) || previous.length >= 240) {
+		return text.trimStart() ? addCaption(text.trimStart(), language) : line
+	}
+	const follow = followsCaptions()
+	line.firstChild.appendData(text)
+	if (follow) captionScroll.scrollTop = captionScroll.scrollHeight
+	return line
+}
+
+function connectStream(run) {
+	run.phase = "connecting"
+	setMicPhase(run.phase)
+	const { signal } = run.controller
+	const url = new URL("/api/stream", apiOrigin)
+	url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
+	const fail = () => endCapture(run, "streamError")
+	try {
+		run.socket = new WebSocket(url)
+	} catch {
+		return fail()
+	}
+	const { socket } = run
+	const timer = setTimeout(fail, 18_000)
+	let line
+	return new Promise(resolve => {
+		signal.addEventListener("abort", () => {
+			clearTimeout(timer)
+			socket.close()
+			resolve()
+		}, { once: true })
+		socket.onclose = socket.onerror = fail
+		socket.onopen = () => {
+			if (isCapturing(run)) socket.send(JSON.stringify({ token: run.session.token, mode: run.mode, lang: run.language }))
+		}
+		socket.onmessage = ({ data }) => {
+			if (!isCapturing(run)) return
+			try {
+				const { type, text, error } = JSON.parse(data)
+				if (type === "ready" && run.phase === "connecting") {
+					clearTimeout(timer)
+					return resolve()
+				}
+				if (type === "done" && run.phase === "finishing") return endCapture(run)
+				if (type === "error") {
+					if (error === "unauthorized") return closeSession("join", "meetingExpired")
+					if (error === "rate_limited") return endCapture(run, "throttledLater")
+					if (error === "duration") return endCapture(run, "streamDuration")
+					if (error === "backlog") return endCapture(run, "backlog")
+					return fail()
+				}
+				if (typeof text !== "string") return fail()
+				if (type === "caption") addCaption(text, run.language)
+				else if (type === "delta") line = appendDelta(line, text, run.language)
+				else fail()
+			} catch {
+				fail()
+			}
+		}
+	})
 }
 
 async function sendCaptions(run) {
@@ -448,6 +540,11 @@ async function sendCaptions(run) {
 
 function queueAudio(run, audio) {
 	if (!isCapturing(run)) return
+	if (run.socket) {
+		if (run.socket.bufferedAmount > 96_000) return endCapture(run, "backlog")
+		if (run.socket.readyState !== WebSocket.OPEN) return endCapture(run, "streamError")
+		return run.socket.send(audio)
+	}
 	if (run.queue.length >= maxQueuedUploads) {
 		endCapture(run, "backlog")
 		return
@@ -479,12 +576,14 @@ async function beginCapture(current) {
 	const run = {
 		session: current, controller: new AbortController(), queue: [],
 		sending: null, handle: null, phase: "starting",
+		mode: captionMode.value, language: captionLanguage.value,
 	}
 	current.capture = run
 	setMicPhase(run.phase)
 	try {
 		run.handle = await startMicrophone({
 			signal: run.controller.signal,
+			openStream: run.mode === "standard" ? null : () => connectStream(run),
 			onAudio: (audio) => queueAudio(run, audio),
 			onError: (error) => endCapture(run, microphoneError(error)),
 		})
@@ -501,6 +600,13 @@ async function finishCapture(run) {
 	setMicPhase(run.phase)
 	try {
 		await run.handle.stop()
+		if (!isCapturing(run)) return
+		if (run.socket) {
+			const timer = setTimeout(() => endCapture(run, "streamError"), 14_000)
+			run.controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true })
+			run.socket.send("stop")
+			return
+		}
 		await run.sending
 		endCapture(run)
 	} catch (error) {
@@ -513,7 +619,7 @@ byId("mic-button").addEventListener("click", () => {
 	if (!checkSession(current)) return
 	const run = current.capture
 	if (!run) void beginCapture(current)
-	else if (run.phase === "starting") endCapture(run)
+	else if (run.phase === "starting" || run.phase === "connecting") endCapture(run)
 	else if (run.phase === "listening") void finishCapture(run)
 })
 

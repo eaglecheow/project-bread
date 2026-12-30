@@ -130,6 +130,15 @@
 			<div class="meeting-title">
 				<h1 id="meeting-heading" tabindex="-1" data-copy="liveCaptions">Live captions</h1>
 				<div class="caption-tools">
+					<div class="caption-mode">
+						<label class="field-label" for="caption-mode" data-copy="captionMode">Caption mode</label>
+						<select class="field" id="caption-mode" aria-describedby="mode-help meeting-privacy" autocomplete="off">
+							<option value="standard" data-copy="standard">Standard</option>
+							<option value="live" data-copy="live">Live + translate</option>
+							<option value="realtime" data-copy="realtime">Realtime Translate</option>
+						</select>
+						<span class="sr-only" id="mode-help" data-copy="modeHelp">Stop the microphone to change modes. Your choice resets when you leave.</span>
+					</div>
 					<div class="caption-language">
 						<label class="field-label" for="caption-language" data-copy="captionLanguage">Caption language</label>
 						<select class="field" id="caption-language">
@@ -150,7 +159,7 @@
 					<svg class="sprig" width="132" height="54" viewBox="0 0 132 54" fill="none" aria-hidden="true"><use href="#wheat-wave"/></svg>
 					<p data-copy="captionsStopped">Start the microphone and allow access to see captions.</p>
 				</div>
-				<div id="captions" data-size="standard" role="log" aria-live="polite" aria-relevant="additions" data-label="liveCaptions" aria-label="Live captions"></div>
+				<div id="captions" data-size="standard" role="log" aria-live="polite" aria-relevant="additions text" data-label="liveCaptions" aria-label="Live captions"></div>
 			</div>
 			<div class="meeting-footer">
 				<div class="meeting-details">

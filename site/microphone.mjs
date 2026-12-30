@@ -1,7 +1,7 @@
 const WORKLET_URL = new URL("./pcm-worklet.mjs", import.meta.url)
 const FLUSH_TIMEOUT_MS = 500
 
-export async function startMicrophone({ signal, onAudio, onError }) {
+export async function startMicrophone({ signal, onAudio, onError, openStream }) {
 	if (signal.aborted) throw signal.reason
 	const context = new AudioContext()
 	let finish
@@ -83,15 +83,17 @@ export async function startMicrophone({ signal, onAudio, onError }) {
 			}
 			return stream
 		})
-		const [stream] = await Promise.all([
+		const [input] = await Promise.all([
 			permission,
 			context.resume(),
 			context.audioWorklet.addModule(WORKLET_URL),
 		])
 		if (phase === "closed") return
 
-		source = context.createMediaStreamSource(stream)
-		worklet = new AudioWorkletNode(context, "bread-pcm", {
+		if (openStream) await openStream()
+		if (phase === "closed") return
+		source = context.createMediaStreamSource(input)
+		worklet = new AudioWorkletNode(context, openStream ? "bread-pcm-stream" : "bread-pcm", {
 			numberOfOutputs: 0,
 			channelCount: 1,
 			channelCountMode: "explicit",

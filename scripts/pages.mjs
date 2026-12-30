@@ -20,7 +20,7 @@ export async function buildPages(output, apiOrigin) {
 			throw new Error("Missing API configuration in site/index.html")
 		}
 		html = html.replace(meta, `<meta name="api-origin" content="${url.origin}">`)
-			.replace("connect-src 'self';", `connect-src 'self' ${url.origin};`)
+			.replace("connect-src 'self';", `connect-src 'self' ${url.origin} wss://${url.host};`)
 	}
 	await mkdir(output, { recursive: true })
 	const allowed = new Set(["assets", "index.html", ...publicFiles])

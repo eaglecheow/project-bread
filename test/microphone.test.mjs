@@ -7,7 +7,7 @@ import { startMicrophone } from "../site/microphone.mjs"
 const workletSource = await readFile(new URL("../site/pcm-worklet.mjs", import.meta.url), "utf8")
 const RATE = 16000
 
-function capture(rate = RATE) {
+function capture(rate = RATE, processorName = "bread-pcm") {
 	const messages = []
 	let processor
 	runInNewContext(workletSource, {
@@ -15,8 +15,8 @@ function capture(rate = RATE) {
 		AudioWorkletProcessor: class {
 			port = { postMessage: message => messages.push(message) }
 		},
-		registerProcessor(_name, Worklet) {
-			processor = new Worklet()
+		registerProcessor(name, Worklet) {
+			if (processorName === name) processor = new Worklet()
 		},
 	})
 	let position = 0
@@ -57,6 +57,25 @@ function readWav(buffer) {
 	}
 	return samples
 }
+
+test("streaming sends continuous 200 ms PCM16LE at 24 kHz with silence and a padded final frame", () => {
+	for (const rate of [44_100, 48_000]) {
+		const mic = capture(rate, "bread-pcm-stream")
+		mic.feed(0.2)
+		mic.feed(0.2, () => -1)
+		mic.feed(0.05, () => 0.5)
+		mic.flush()
+		mic.flush()
+		assert.equal(mic.messages.length, 4)
+		const [quiet, full, tail, stopped] = mic.messages
+		for (const frame of [quiet, full, tail]) assert.equal(frame.byteLength, 9600)
+		assert.ok(Buffer.from(quiet).every(value => value === 0))
+		assert.equal(Buffer.from(full).readInt16LE(9598), -32768)
+		assert.equal(Buffer.from(tail).readInt16LE(2398), 16384)
+		assert.ok(Buffer.from(tail).subarray(2400).every(value => value === 0))
+		assert.equal(stopped, "stopped")
+	}
+})
 
 test("a quiet microphone posts no audio, including on flush", () => {
 	const mic = capture()
@@ -190,6 +209,32 @@ function mockBrowser(t, permission) {
 	state.sent = []
 	return state
 }
+
+test("streaming waits for microphone permission and the server before sending audio", async t => {
+	const permission = Promise.withResolvers()
+	const ready = Promise.withResolvers()
+	const openStream = t.mock.fn(() => ready.promise)
+	const browser = mockBrowser(t, permission.promise)
+	const controller = new AbortController()
+	const start = startMicrophone({
+		signal: controller.signal,
+		openStream,
+		onAudio: assert.fail,
+		onError: assert.fail,
+	})
+	await new Promise(setImmediate)
+	assert.equal(browser.connected, undefined)
+	assert.equal(openStream.mock.callCount(), 0)
+	permission.resolve()
+	await new Promise(setImmediate)
+	assert.equal(openStream.mock.callCount(), 1)
+	assert.equal(browser.connected, undefined)
+	ready.resolve()
+	await start
+	assert.equal(browser.connected, true)
+	controller.abort()
+	assert.equal(browser.track.readyState, "ended")
+})
 
 test("Stop turns off the track before delivering the final chunk and waits for it once", async t => {
 	const browser = mockBrowser(t)

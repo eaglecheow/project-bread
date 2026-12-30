@@ -82,6 +82,27 @@ function translationPrompt(lang) {
 	].join(" ")
 }
 
+export async function translate(transcript, lang, key, { signal, live = false }) {
+	const translation = await providerJson("chat/completions", {
+		headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+		body: JSON.stringify({
+			...(live ? { model: "gpt-6-luna", reasoning_effort: "none" } : { model: "gpt-4.1-mini", temperature: 0 }),
+			store: false,
+			max_completion_tokens: 200,
+			messages: [
+				{ role: "system", content: translationPrompt(lang) },
+				{ role: "user", content: transcript },
+			],
+		}),
+		signal,
+	})
+	const choice = translation.choices[0]
+	if ((choice.finish_reason && choice.finish_reason !== "stop") || choice.message.refusal) {
+		throw new Error()
+	}
+	return choice.message.content.trim()
+}
+
 export async function caption(audio, lang, key) {
 	const wav = transcriptionWav(audio)
 	if (!wav) return ""
@@ -99,25 +120,7 @@ export async function caption(audio, lang, key) {
 		const transcript = transcription.text.trim()
 		if (!transcript) return ""
 
-		const translation = await providerJson("chat/completions", {
-			headers: { ...headers, "Content-Type": "application/json" },
-			body: JSON.stringify({
-				model: "gpt-4.1-mini",
-				store: false,
-				temperature: 0,
-				max_completion_tokens: 200,
-				messages: [
-					{ role: "system", content: translationPrompt(lang) },
-					{ role: "user", content: transcript },
-				],
-			}),
-			signal,
-		})
-		const choice = translation.choices[0]
-		if ((choice.finish_reason && choice.finish_reason !== "stop") || choice.message.refusal) {
-			throw new Error()
-		}
-		return choice.message.content.trim()
+		return await translate(transcript, lang, key, { signal })
 	} catch {
 		throw new Error("Caption provider failed")
 	}

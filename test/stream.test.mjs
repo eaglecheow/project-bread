@@ -1,0 +1,233 @@
+import assert from "node:assert/strict"
+import { test } from "node:test"
+import { once } from "node:events"
+import { Miniflare, Response as Upgrade, WebSocketPair } from "miniflare"
+import { workerOptions } from "./worker.mjs"
+
+const origin = "https://eaglecheow.github.io"
+const api = "https://worker.test/api/"
+const key = "fake-stream-key"
+const frame = new Uint8Array(9600).fill(47).buffer
+
+async function service(t, respond, bindings = {}) {
+	const calls = []
+	const outboundService = async request => {
+		const call = { url: request.url, auth: request.headers.get("Authorization"), messages: [] }
+		calls.push(call)
+		if (request.method === "POST") {
+			call.body = await request.json()
+			return Response.json({ choices: [{ message: { content: "译文" } }] })
+		}
+		const [client, socket] = Object.values(new WebSocketPair())
+		socket.accept()
+		socket.addEventListener("message", ({ data }) => {
+			const event = JSON.parse(data)
+			call.messages.push(event)
+			const send = message => socket.send(JSON.stringify(message))
+			if (event.type === "session.update") send({ type: "session.updated" })
+			else respond?.(event, send)
+		})
+		call.closed = once(socket, "close")
+		return new Upgrade(null, { status: 101, webSocket: client })
+	}
+	const options = now => workerOptions({
+		now, bindings: { ADMIN_PASSWORD: "admin", OPENAI_API_KEY_TEST: key, ...bindings }, outboundService,
+	})
+	const worker = new Miniflare(options())
+	t.after(() => worker.dispose())
+	async function post(path, body, token) {
+		const response = await worker.dispatchFetch(api + path, {
+			method: "POST", body: JSON.stringify(body),
+			headers: { Origin: origin, "Content-Type": "application/json", Authorization: "Bearer " + token },
+		})
+		assert.equal(response.status, 200)
+		return response.json()
+	}
+	const admin = await post("admin/login", { password: "admin" })
+	const { code } = await post("admin/codes", {}, admin.token)
+	const { token, expiresAt } = await post("join", { code })
+
+	const upgrade = (source = origin, path = "stream") => worker.dispatchFetch(api + path, {
+		headers: { Origin: source, Upgrade: "websocket" },
+	})
+	async function open(options = {}) {
+		const { webSocket: socket } = await upgrade()
+		socket.accept()
+		const messages = new ReadableStream({
+			start(controller) {
+				socket.addEventListener("message", ({ data }) => {
+					controller.enqueue(JSON.parse(data))
+				})
+				socket.addEventListener("close", () => controller.close())
+			},
+		}).getReader()
+		socket.send(JSON.stringify({ token, lang: "zh", mode: "realtime", ...options }))
+		const read = async () => (await messages.read()).value
+		return { socket, read }
+	}
+	return { open, calls, upgrade, admin, expiresAt, advanceTo: now => worker.setOptions(options(now)) }
+}
+
+const options = { timeout: 10_000 }
+
+test("only a member on the allowed origin can start a supported stream", options, async t => {
+	const { upgrade, open, calls, admin } = await service(t)
+	assert.equal((await upgrade("https://other.example")).status, 403)
+	assert.equal((await upgrade(origin, "stream?token=fake")).status, 400)
+	for (const input of [
+		{ token: admin.token }, { token: "a".repeat(36) }, { token: null },
+		{ mode: "live" }, { mode: "live", lang: "constructor" }, { mode: "other" },
+		{ lang: "zh-Hant" }, { lang: "zh-Hans" }, { lang: "de" },
+	]) {
+		const { read } = await open(input)
+		assert.equal((await read()).type, "error")
+		assert.equal(await read(), undefined)
+	}
+	assert.equal(calls.length, 0)
+})
+
+test("Realtime Translate forwards exact PCM, returns only text and drains through session.closed", options, async t => {
+	const { open, calls } = await service(t, ({ type }, send) => {
+		if (type === "session.input_audio_buffer.append") {
+			send({ type: "session.output_audio.delta", delta: "private" })
+			send({ type: "session.output_transcript.delta", delta: "你" })
+		}
+		if (type === "session.close") {
+			send({ type: "session.output_transcript.delta", delta: "好。" })
+			send({ type: "session.closed" })
+		}
+	})
+	const { socket, read } = await open()
+	assert.deepEqual(await read(), { type: "ready" })
+	socket.send(frame)
+	assert.deepEqual(await read(), { type: "delta", text: "你" })
+	socket.send("stop")
+	assert.deepEqual(await read(), { type: "delta", text: "好。" })
+	assert.deepEqual(await read(), { type: "done" })
+	assert.equal(await read(), undefined)
+	assert.equal(calls.length, 1)
+	assert.equal(calls[0].url, "https://api.openai.com/v1/realtime/translations?model=gpt-realtime-translate")
+	assert.equal(calls[0].auth, "Bearer " + key)
+	assert.deepEqual(calls[0].messages, [
+		{ type: "session.update", session: { audio: { output: { language: "zh" } } } },
+		{ type: "session.input_audio_buffer.append", audio: Buffer.from(frame).toString("base64") },
+		{ type: "session.close" },
+	])
+	await calls[0].closed
+})
+
+test("live transcription translates phrases before Stop and only the remaining words at completion", options, async t => {
+	const { open, calls } = await service(t, ({ type }, send) => {
+		const base = "conversation.item.input_audio_transcription."
+		if (type === "input_audio_buffer.append") {
+			for (const delta of ["Good", " morning", "大家好。"]) send({ type: base + "delta", item_id: "1", delta })
+		}
+		if (type === "input_audio_buffer.commit") {
+			send({ type: base + "completed", item_id: "1", transcript: "Good morning大家好。九点见。" })
+		}
+	})
+	const { socket, read } = await open({ mode: "live", lang: "zh-Hant" })
+	assert.deepEqual(await read(), { type: "ready" })
+	socket.send(frame)
+	assert.deepEqual(await read(), { type: "caption", text: "译文" })
+	socket.send("stop")
+	assert.deepEqual(await read(), { type: "caption", text: "译文" })
+	assert.deepEqual(await read(), { type: "done" })
+	const [live, first, final] = calls
+	assert.equal(live.url, "https://api.openai.com/v1/realtime?intent=transcription")
+	assert.equal(live.messages[0].session.type, "transcription")
+	const { input } = live.messages[0].session.audio
+	assert.deepEqual(input.format, { type: "audio/pcm", rate: 24000 })
+	assert.equal(input.transcription.model, "gpt-live-transcribe")
+	assert.deepEqual(input.transcription.languages, ["en", "zh"])
+	assert.equal(input.turn_detection, null)
+	assert.equal(first.body.messages[1].content, "Good morning大家好。")
+	assert.equal(final.body.messages[1].content, "九点见。")
+	assert.equal(calls.length, 3)
+	for (const { url, auth, body } of [first, final]) {
+		assert.equal(url, "https://api.openai.com/v1/chat/completions")
+		assert.equal(auth, "Bearer " + key)
+		assert.equal(body.model, "gpt-6-luna")
+		assert.equal(body.reasoning_effort, "none")
+		assert.equal(body.temperature, undefined)
+		assert.equal(body.store, false)
+		assert.match(body.messages[0].content, /Traditional Chinese/)
+	}
+})
+
+test("a corrected final transcript replaces only words still waiting for translation", options, async t => {
+	const { open, calls } = await service(t, ({ type }, send) => {
+		const base = "conversation.item.input_audio_transcription."
+		if (type === "input_audio_buffer.append") {
+			send({ type: base + "delta", item_id: "1", delta: " Good morning." })
+		}
+		if (type === "input_audio_buffer.commit") {
+			send({ type: base + "delta", item_id: "1", delta: "明天八点见" })
+			send({ type: base + "completed", item_id: "1", transcript: "Good morning!明天九点见。" })
+		}
+	})
+	const { socket, read } = await open({ mode: "live", lang: "en" })
+	assert.equal((await read()).type, "ready")
+	socket.send(frame)
+	assert.equal((await read()).type, "caption")
+	socket.send("stop")
+	assert.equal((await read()).type, "caption")
+	assert.equal((await read()).type, "done")
+	assert.deepEqual(calls.slice(1).map(call => call.body.messages.at(-1).content), ["Good morning.", "明天九点见。"])
+})
+
+test("meeting expiry stops an open stream and cancels a pending translation", options, async t => {
+	const { open, calls, expiresAt, advanceTo } = await service(t, (_, send) => {
+		send({ type: "conversation.item.input_audio_transcription.delta", item_id: "1", delta: "in the middle" })
+	})
+	await advanceTo(expiresAt - 500)
+	const { socket, read } = await open({ mode: "live", lang: "ms" })
+	assert.equal((await read()).type, "ready")
+	socket.send(frame)
+	assert.deepEqual(await read(), { type: "error", error: "unauthorized" })
+	await calls[0].closed
+	assert.equal(calls.length, 1)
+})
+
+test("invalid client messages and floods end the relay without forwarding them", options, async t => {
+	const { open, calls } = await service(t, () => {})
+	for (const invalid of ['{"type":"session.update"}', new ArrayBuffer(9599), new ArrayBuffer(9601)]) {
+		const { socket, read } = await open()
+		assert.equal((await read()).type, "ready")
+		socket.send(invalid)
+		assert.equal((await read()).type, "error")
+		await calls.at(-1).closed
+		assert.equal(calls.at(-1).messages.length, 1)
+	}
+	const { socket, read } = await open()
+	assert.equal((await read()).type, "ready")
+	for (let n = 0; n < 20; n++) socket.send(frame)
+	assert.equal((await read()).error, "rate_limited")
+	await calls.at(-1).closed
+})
+
+test("errors stay private and disconnecting shuts down the provider", options, async t => {
+	const { open, calls } = await service(t, (_, send) => {
+		send({ type: "error", error: { message: "secret provider details" } })
+	})
+	const { socket, read } = await open()
+	assert.equal((await read()).type, "ready")
+	socket.send(frame)
+	assert.deepEqual(await read(), { type: "error", error: "unavailable" })
+	await calls[0].closed
+	const second = await open({ mode: "live", lang: "ms" })
+	assert.equal((await second.read()).type, "ready")
+	second.socket.close()
+	await calls[1].closed
+})
+
+test("a stream consumes the shared daily budget while open and stops on exhaustion", options, async t => {
+	const { open, calls } = await service(t, undefined, { DAILY_CAPTION_LIMIT: 1 })
+	const { socket, read } = await open()
+	assert.equal((await read()).type, "ready")
+	socket.send(frame)
+	assert.deepEqual(await read(), { type: "error", error: "rate_limited" })
+	await calls[0].closed
+	assert.equal((await (await open()).read()).error, "rate_limited")
+	assert.equal(calls.length, 1)
+})

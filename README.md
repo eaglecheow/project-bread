@@ -1,18 +1,30 @@
 # Bread
 
-Bread turns mixed English and Mandarin speech into live text. Listeners can choose English, Simplified Chinese, Traditional Chinese or Bahasa Melayu. Bread keeps speech already in the chosen language and translates the rest. It never plays a translation aloud.
+Bread turns mixed English and Mandarin speech into live text. Each listener chooses a caption mode and language. Bread never plays a translation aloud.
 
 ![Bread meeting code entry](docs/join.jpg)
 
 ## At a meeting
 
 1. The host opens **Admin login**, enters the admin password, and selects **Generate code**. Share the six-character code privately. The expiry time appears below the code in the host’s local time.
-2. Each listener enters the code on their own device and chooses a [caption language](docs/captions.png). The globe switches the interface between English and Simplified Chinese.
+2. Enter the code on your own device. Choose a [caption mode and language](docs/captions.png). The globe switches the interface between English and Simplified Chinese.
 3. Get everyone’s consent before choosing **Start microphone**. Grant the browser permission. Each listener’s microphone picks up the room independently. The host does not broadcast a shared audio feed.
-4. Bread sends short audio clips to OpenAI through the Worker. Captions arrive after pauses or every few seconds during continuous speech, plus processing time. Use **A−** and **A+** to adjust text size. Switching languages affects subsequent clips.
+4. Use **A−** and **A+** to adjust text size. In Standard mode, you can change language for the next clip.
 5. **Stop microphone** turns off the mic immediately and finishes pending captions. **Leave meeting** cancels pending work and clears the text. The browser also clears it when the session expires or the page closes.
 
 Anyone with a code can join during the three hours after the host generates it. Joining late, creating another code or signing out of the admin account leaves the original deadline unchanged.
+
+### Choose a caption mode
+
+Each listener starts in **Standard**. To change modes or switch languages while streaming, stop the microphone, wait for the last captions, then choose again. Your selection stays in this tab until you leave the meeting. If a stream fails, retry or choose another mode. Bread never switches modes automatically.
+
+| Mode | How captions arrive | Languages |
+| --- | --- | --- |
+| Standard | Bread transcribes and translates short clips after pauses or every six seconds of continuous speech. | English, Simplified Chinese, Traditional Chinese, Bahasa Melayu |
+| Live + translate | OpenAI transcribes a continuous stream. Bread sends each new phrase for a separate translation. | Same as Standard |
+| Realtime Translate | OpenAI translates the stream directly. The text appears as it arrives. | English, Chinese without a script choice, Bahasa Melayu |
+
+Both streaming modes send audio during pauses. Stop the microphone during breaks to avoid paying for silence. Realtime Translate also produces translated audio. The Worker discards that audio and sends only text to the browser.
 
 ## Run locally
 
@@ -39,7 +51,7 @@ GitHub Pages serves the static files. The Cloudflare Worker validates the passwo
 
 - Choose a Cloudflare account with Workers and SQLite-backed Durable Objects. From a machine with Node.js 24.5 or later, run `npm ci` and `npx wrangler login`.
 - Check `APP_ORIGIN` in [wrangler.jsonc](wrangler.jsonc). The default is `https://eaglecheow.github.io` for the project URL `https://eaglecheow.github.io/project-bread/`. For a custom domain, use the exact HTTPS origin with no path or trailing slash.
-- Use an OpenAI project key with access to `gpt-4o-mini-transcribe` and `gpt-4.1-mini`. Set a separate strong admin password. Codex vault secrets do not transfer to Cloudflare automatically.
+- Standard uses `gpt-4o-mini-transcribe` and `gpt-4.1-mini`. Live + translate uses `gpt-live-transcribe` and `gpt-6-luna`. Realtime Translate uses `gpt-realtime-translate`. Check that your OpenAI project key can access the modes you plan to use. Set a separate strong admin password. Codex vault secrets do not transfer to Cloudflare automatically.
 - For the first deployment, create a private JSON file **outside the checkout**, readable only by you. Include exactly two string properties, `ADMIN_PASSWORD` and `OPENAI_API_KEY`. Never place secrets in `site/`, `dist/`, the Pages workflow or Git.
 
 Check the bundle before publishing. Replace the example path with your private file path.
@@ -65,16 +77,17 @@ To inspect the static output locally, run `BREAD_API_ORIGIN=https://project-brea
 ## Privacy, cost and limits
 
 - Bread holds session tokens and the latest 120 captions in tab memory. It keeps no audio or caption history on its own server. The Worker stores hashes of access codes, tokens and client addresses for authentication and rate limits, plus expiry times and counters. It discards expired records on subsequent access.
-- Each active listener uses the project’s API quota. OpenAI receives audio for transcription and the transcript for translation. Review [OpenAI’s data controls](https://platform.openai.com/docs/guides/your-data) before using Bread with sensitive conversations. Automated captions can contain errors.
-- The microphone splits continuous speech at six seconds. The Worker accepts mono, 16 kHz, 16-bit PCM WAV clips up to eight seconds. It checks access after reading the bounded request. The Worker rejects malformed clips and skips digital silence before any OpenAI call.
-- `DAILY_CAPTION_LIMIT` in [wrangler.jsonc](wrangler.jsonc) defaults to 18,000 authorized clip attempts across all listeners in a 24-hour window starting with the first clip. Rejoining or generating a new code cannot reset it. Actual charges depend on audio duration and model usage. Review your account usage and the setting before a large meeting.
+- Each active listener uses the project’s API quota. The Worker sends audio to OpenAI. Standard and Live + translate also send transcripts for translation. Review [OpenAI’s data controls](https://platform.openai.com/docs/guides/your-data) before using Bread with sensitive conversations. Automated captions can contain errors.
+- Standard accepts mono, 16 kHz, 16-bit PCM WAV clips up to eight seconds. The Worker rejects malformed clips and skips digital silence.
+- Streaming modes send continuous 24 kHz mono PCM16 audio, including silence, in 200 ms frames through the Worker’s `/api/stream` WebSocket. Silence can incur charges. Each stream ends after 55 minutes, when access expires, or after eight seconds without frames. Start again to continue if your meeting is still active. Stop allows up to 12 seconds for final captions. Leaving cancels the stream.
+- `DAILY_CAPTION_LIMIT` in [wrangler.jsonc](wrangler.jsonc) defaults to 18,000 units across all listeners in a 24-hour window starting with the first use. One authorized clip attempt or stream start costs one unit. A stream uses another unit every three seconds. Rejoining or generating a new code cannot reset the limit. Actual charges depend on audio duration and model usage.
 
 | Operation | Per client | Across the site |
 | --- | --- | --- |
 | Admin sign-in | 6 per IP per minute | 30 per minute |
 | Join a meeting | 60 per IP per minute | 120 per minute |
 | Generate codes | Admin only | 12 per hour |
-| Caption clips | 30 per session per minute | 360 per minute, plus the daily limit |
+| Caption units across all modes | 30 per session per minute | 360 per minute, plus the daily limit |
 
 Admin sessions last three hours. A member’s session ends with the code. A shared Wi-Fi network can use one public IP. Stagger arrivals if the network hits the join limit. If the browser reports microphone access was denied, allow access for the Pages origin in site settings and try again. If sign-in fails for everyone, check both Worker secrets and the exact `APP_ORIGIN`.
 
@@ -91,6 +104,8 @@ npx wrangler deploy --dry-run
 
 The tests use simulated audio, a local Workers runtime and intercepted provider calls. They need no real credentials. The browser test runs the client under `/project-bread/` against a separate loopback HTTPS Worker. Set `CHROMIUM_PATH` to use an existing Chromium executable. On Linux the test also detects `/usr/bin/chromium`.
 
-For an **optional paid check**, set `OPENAI_API_KEY_TEST` in your shell and run `npm run check:live`. The script sends one synthetic English and Mandarin clip for each target language. It checks both parts of “Good morning, everyone. 今天我们一起学习。” The fixture was synthesized with eSpeak NG. It contains no meeting audio and stays outside the Pages build.
+For an **optional paid check of Standard**, set `OPENAI_API_KEY_TEST` in your shell and run `npm run check:live`. The script sends one synthetic English and Mandarin clip for each target language. It checks both parts of “Good morning, everyone. 今天我们一起学习。” The fixture was synthesized with eSpeak NG. It contains no meeting audio and stays outside the Pages build.
+
+To compare all three modes locally, join a test meeting and select **Bahasa Melayu**. Start the microphone, wait for **Listening**, then play the [same sample](test/fixtures/english-mandarin.wav) near the microphone. Stop and wait for the last words. Repeat with the next mode. Check for a greeting and the meaning “Today we learn together.” A short sample cannot predict performance in a noisy meeting. Each trial uses your OpenAI account.
 
 Bread bundles [DM Sans](site/assets/dm-sans-license.txt) and [Fraunces](site/assets/fraunces-license.txt) under the SIL Open Font License.

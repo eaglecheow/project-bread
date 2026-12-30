@@ -6,6 +6,7 @@ import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { extname, join } from "node:path"
 import { test } from "node:test"
+import { Response as Upgrade, WebSocketPair } from "miniflare"
 import { chromium } from "playwright"
 import { buildPages } from "../scripts/pages.mjs"
 import { startWorker } from "./worker.mjs"
@@ -51,6 +52,15 @@ async function serve(t, upstream) {
 const button = (page, name) => page.getByRole("button", { name, exact: true })
 const accessCode = page => page.getByLabel("6-character access code")
 const tracks = page => page.evaluate(() => window.tracks.map(track => track.readyState))
+
+async function launchBrowser(t) {
+	const browser = await chromium.launch({
+		executablePath: process.env.CHROMIUM_PATH || (existsSync("/usr/bin/chromium") ? "/usr/bin/chromium" : undefined),
+		args: ["--allow-insecure-localhost", "--use-fake-device-for-media-stream"],
+	})
+	t.after(() => browser.close())
+	return browser
+}
 
 async function open(browser, url, width, clockOffset = 0) {
 	const page = await browser.newPage({
@@ -126,11 +136,7 @@ test("admin shares one code, two listeners join, live captions are text only and
 		}
 		return new Response(null, { status: 404 })
 	})
-	const browser = await chromium.launch({
-		executablePath: process.env.CHROMIUM_PATH || (existsSync("/usr/bin/chromium") ? "/usr/bin/chromium" : undefined),
-		args: ["--allow-insecure-localhost", "--use-fake-device-for-media-stream"],
-	})
-	t.after(() => browser.close())
+	const browser = await launchBrowser(t)
 
 	const admin = await open(browser, url, 1280)
 	await button(admin, "Admin login").click()
@@ -227,4 +233,138 @@ test("admin shares one code, two listeners join, live captions are text only and
 	assert.equal(await listener.getByText("private service details").count(), 0)
 	assert.deepEqual(await tracks(listener), ["ended", "ended"])
 	await button(listener, "Start microphone").waitFor()
+})
+
+test("listeners choose a mode for one meeting, stream captions and release the mic on Stop or cancellation", async t => {
+	const requests = []
+	let hold = false
+	let fail = false
+	const url = await serve(t, async request => {
+		requests.push(request.url)
+		if (request.method === "POST") {
+			const body = await request.json()
+			assert.equal(body.model, "gpt-6-luna")
+			return Response.json({ choices: [{ message: { content: "大家好。" } }] })
+		}
+		const [client, socket] = Object.values(new WebSocketPair())
+		socket.accept()
+		let sent = false
+		const send = event => socket.send(JSON.stringify(event))
+		const transcription = "conversation.item.input_audio_transcription."
+		socket.addEventListener("message", ({ data }) => {
+			const event = JSON.parse(data)
+			if (event.type === "session.update") {
+				if (fail) return send({ type: "error", error: { message: "private provider details" } })
+				if (!hold) send({ type: "session.updated" })
+			} else if (event.type === "session.close") {
+				for (const delta of ["好。", " 再", "见。"]) send({ type: "session.output_transcript.delta", delta })
+				send({ type: "session.closed" })
+			} else if (event.type === "input_audio_buffer.commit") {
+				send({ type: transcription + "completed", item_id: "1", transcript: "Hello everyone." })
+			} else if (!sent) {
+				sent = true
+				assert.equal(Buffer.from(event.audio, "base64").length, 9600)
+				if (event.type === "session.input_audio_buffer.append") {
+					send({ type: "session.output_audio.delta", delta: "private" })
+					for (const delta of ["<b>", "你"]) send({ type: "session.output_transcript.delta", delta })
+				} else {
+					send({ type: transcription + "delta", item_id: "1", delta: "Hello everyone." })
+				}
+			}
+		})
+		return new Upgrade(null, { status: 101, webSocket: client })
+	})
+	const browser = await launchBrowser(t)
+	const page = await open(browser, url, 320)
+	const sockets = []
+	page.on("websocket", socket => sockets.push(socket.url()))
+	await button(page, "Admin login").click()
+	await page.getByLabel("Admin password").fill("test-admin")
+	await button(page, "Sign in").click()
+	await button(page, "Generate code").click()
+	await button(page, "Copy code").click()
+	const code = await page.evaluate(() => navigator.clipboard.readText())
+	await button(page, "Sign out").click()
+	const join = async listener => {
+		await accessCode(listener).fill(code)
+		await button(listener, "Join meeting").click()
+		await button(listener, "Start microphone").waitFor()
+	}
+	await join(page)
+	const other = await open(browser, url, 390)
+	await join(other)
+	const mode = page.getByLabel("Caption mode")
+	const lang = page.getByLabel("Caption language")
+	const lines = page.getByRole("log").locator("p")
+	assert.equal(await mode.inputValue(), "standard")
+	await lang.selectOption("zh-Hant")
+	await mode.selectOption("realtime")
+	assert.equal(await lang.inputValue(), "zh")
+	assert.deepEqual(await lang.locator("option").allTextContents(), ["English", "中文", "Bahasa Melayu"])
+	await page.getByLabel("Interface language").selectOption("zh-Hans")
+	assert.equal(await page.getByLabel("字幕模式").inputValue(), "realtime")
+	const help = await page.getByLabel("字幕模式").evaluate(select => select.ariaDescribedByElements.map(el => el.textContent))
+	assert.match(help.join(" "), /请先关闭麦克风再切换模式/)
+	await page.getByLabel("界面语言").selectOption("en")
+	await page.setViewportSize({ width: 320, height: 568 })
+	assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+	assert.deepEqual(requests, [])
+	await button(page, "Start microphone").click()
+	await page.getByText("<b>你", { exact: true }).waitFor()
+	assert.ok(await mode.isDisabled() && await lang.isDisabled())
+	const stop = button(page, "Stop microphone")
+	await other.getByLabel("Caption mode").selectOption("live")
+	assert.equal(await mode.inputValue(), "realtime")
+	assert.equal(await other.getByRole("log").textContent(), "")
+	for (const [width, height] of [[320, 568], [480, 320], [568, 320]]) {
+		await page.setViewportSize({ width, height })
+		const bounds = await stop.boundingBox()
+		assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= height, "Stop should fit at " + width)
+		const fits = await mode.evaluate(select => {
+			const style = getComputedStyle(select)
+			const canvas = document.createElement("canvas").getContext("2d")
+			canvas.font = style.fontWeight + " " + style.fontSize + " " + style.fontFamily
+			const textWidth = canvas.measureText(select.selectedOptions[0].text).width
+			return textWidth + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + 16 <= select.clientWidth
+		})
+		assert.ok(fits, "Caption mode should fit at " + width)
+	}
+	await stop.click()
+	await button(page, "Start microphone").waitFor()
+	assert.deepEqual(await tracks(page), ["ended"])
+	assert.deepEqual(await lines.allTextContents(), ["<b>你好。", "再见。"])
+	assert.equal(await page.locator("#captions b,audio,video").count(), 0)
+	assert.equal(await mode.inputValue(), "realtime")
+	await mode.selectOption("live")
+	assert.equal(await lang.inputValue(), "zh-Hant")
+	await button(page, "Start microphone").click()
+	await page.getByText("大家好。", { exact: true }).waitFor()
+	await stop.click()
+	await button(page, "Start microphone").waitFor()
+	assert.deepEqual(await lines.allTextContents(), ["<b>你好。", "再见。", "大家好。"])
+	assert.equal(await lines.last().getAttribute("lang"), "zh-Hant")
+	assert.equal(requests.length, 3)
+	hold = true
+	await button(page, "Start microphone").click()
+	await page.getByText(/connecting to live captions/i).waitFor()
+	await button(page, "Cancel microphone").click()
+	assert.deepEqual(await tracks(page), ["ended", "ended", "ended"])
+	assert.ok(await mode.isEnabled())
+	hold = false
+	await button(page, "Start microphone").click()
+	await stop.waitFor()
+	await button(page, "Leave meeting").click()
+	assert.deepEqual(await tracks(page), ["ended", "ended", "ended", "ended"])
+	await join(page)
+	assert.equal(await mode.inputValue(), "standard")
+	assert.deepEqual(await lines.allTextContents(), [])
+	fail = true
+	await button(other, "Start microphone").click()
+	await other.getByText(/retry or choose another mode/i).waitFor()
+	assert.equal(await other.getByText(/private provider details/).count(), 0)
+	assert.deepEqual(await tracks(other), ["ended"])
+	assert.equal(await other.getByLabel("Caption mode").inputValue(), "live")
+	await other.getByLabel("Caption mode").selectOption("standard")
+	assert.ok(sockets.length >= 3)
+	for (const socket of sockets) assert.match(socket, /^wss:\/\/127\.0\.0\.1:\d+\/api\/stream$/)
 })

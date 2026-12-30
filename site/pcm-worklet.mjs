@@ -31,27 +31,23 @@ function encodeWav(samples, length) {
 	return buffer
 }
 
-class PcmWorklet extends AudioWorkletProcessor {
-	samples = new Int16Array(MAX_LENGTH)
-	length = 0
-	voiceEnd = 0
-	position = 0
-	lastChunk = -MIN_INTERVAL
-	frameLength = 0
-	framePower = 0
+function pcm16(sample) {
+	const clipped = Math.max(-1, Math.min(1, sample))
+	return Math.round(clipped * (clipped < 0 ? 0x8000 : 0x7fff))
+}
+
+class PcmInput extends AudioWorkletProcessor {
 	resampleWeight = sampleRate
 	resampleSum = 0
 	stopped = false
 
-	constructor() {
+	constructor(rate) {
 		super()
+		this.rate = rate
 		this.port.onmessage = ({ data }) => {
 			if (data !== "flush" || this.stopped) return
 			this.stopped = true
-			if (this.frameLength) this.finishFrame()
-			if (this.voiceEnd) {
-				this.emit(Math.min(this.length, this.voiceEnd + POST_ROLL))
-			}
+			this.flush()
 			this.port.postMessage("stopped")
 		}
 	}
@@ -61,7 +57,7 @@ class PcmWorklet extends AudioWorkletProcessor {
 		if (!channels[0]) return true
 
 		for (const sample of channels[0]) {
-			let weight = RATE
+			let weight = this.rate
 			while (weight >= this.resampleWeight) {
 				this.resampleSum += sample * this.resampleWeight
 				this.pushSample(this.resampleSum / sampleRate)
@@ -74,10 +70,28 @@ class PcmWorklet extends AudioWorkletProcessor {
 		}
 		return true
 	}
+}
+
+class PcmWorklet extends PcmInput {
+	samples = new Int16Array(MAX_LENGTH)
+	length = 0
+	voiceEnd = 0
+	position = 0
+	lastChunk = -MIN_INTERVAL
+	frameLength = 0
+	framePower = 0
+
+	constructor() {
+		super(RATE)
+	}
+
+	flush() {
+		if (this.frameLength) this.finishFrame()
+		if (this.voiceEnd) this.emit(Math.min(this.length, this.voiceEnd + POST_ROLL))
+	}
 
 	pushSample(sample) {
-		const clipped = Math.max(-1, Math.min(1, sample))
-		this.samples[this.length++] = Math.round(clipped * (clipped < 0 ? 0x8000 : 0x7fff))
+		this.samples[this.length++] = pcm16(sample)
 		this.position++
 		this.framePower += sample * sample
 		this.frameLength++
@@ -112,4 +126,30 @@ class PcmWorklet extends AudioWorkletProcessor {
 	}
 }
 
+const STREAM_RATE = 24_000
+const STREAM_FRAME_BYTES = STREAM_RATE * 0.2 * 2
+
+class PcmStreamWorklet extends PcmInput {
+	frame = new DataView(new ArrayBuffer(STREAM_FRAME_BYTES))
+	offset = 0
+
+	constructor() {
+		super(STREAM_RATE)
+	}
+
+	pushSample(sample) {
+		this.frame.setInt16(this.offset, pcm16(sample), true)
+		this.offset += 2
+		if (this.offset === STREAM_FRAME_BYTES) this.flush()
+	}
+
+	flush() {
+		if (!this.offset) return
+		this.port.postMessage(this.frame.buffer, [this.frame.buffer])
+		this.frame = new DataView(new ArrayBuffer(STREAM_FRAME_BYTES))
+		this.offset = 0
+	}
+}
+
 registerProcessor("bread-pcm", PcmWorklet)
+registerProcessor("bread-pcm-stream", PcmStreamWorklet)
