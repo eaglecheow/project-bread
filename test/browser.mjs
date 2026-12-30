@@ -75,6 +75,34 @@ async function open(browser, url, width, clockOffset = 0) {
 	return page
 }
 
+async function checkCaptionSizing(page) {
+	await page.setViewportSize({ width: 320, height: 568 })
+	const log = page.getByRole("log")
+	await log.evaluate(container => {
+		const original = container.firstElementChild
+		const history = Array.from({ length: 20 }, (_, index) => {
+			const line = original.cloneNode()
+			line.textContent = (index + 1) + ". " + original.textContent.repeat(3)
+			return line
+		})
+		container.append(...history)
+		history[11].scrollIntoView({ block: "start" })
+	})
+	const reading = () => log.evaluate(container => {
+		const top = container.parentElement.getBoundingClientRect().top
+		const line = [...container.children].find(p => p.getBoundingClientRect().bottom > top)
+		return { text: line.textContent, size: parseFloat(getComputedStyle(line).fontSize) }
+	})
+	const initial = await reading()
+	assert.match(initial.text, /^12\. /)
+	await button(page, "Increase caption size").click()
+	const enlarged = await reading()
+	assert.ok(enlarged.size > initial.size)
+	assert.equal(enlarged.text, initial.text)
+	await button(page, "Decrease caption size").click()
+	assert.deepEqual(await reading(), initial)
+}
+
 test("admin shares one code, two listeners join, live captions are text only and the mic stops", async t => {
 	let upstreamDown = false
 	const received = []
@@ -154,12 +182,7 @@ test("admin shares one code, two listeners join, live captions are text only and
 	await button(listener, "Start microphone").waitFor()
 	assert.deepEqual(await tracks(listener), ["ended"])
 	assert.equal(await listener.locator("audio,video,#captions b").count(), 0)
-	const size = () => listener.getByRole("log").locator("p").first().evaluate(p => parseFloat(getComputedStyle(p).fontSize))
-	const initialSize = await size()
-	await button(listener, "Increase caption size").click()
-	assert.ok(await size() > initialSize)
-	await button(listener, "Decrease caption size").click()
-	assert.equal(await size(), initialSize)
+	await checkCaptionSizing(listener)
 	assert.equal(await listener.getByRole("log").locator("p").first().getAttribute("lang"), "zh-Hans")
 	assert.equal(received[0].wav.toString("ascii", 0, 4), "RIFF")
 	assert.equal(received[0].wav.readUInt32LE(24), 16_000)
