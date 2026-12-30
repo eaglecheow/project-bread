@@ -6,7 +6,8 @@ const WAV_HEADER_SIZE = 44
 const MAX_PCM_SIZE = PCM_BYTES_PER_SECOND * 8
 const MIN_PROVIDER_PCM_SIZE = PCM_BYTES_PER_SECOND / 10
 const PROVIDER_TIMEOUT_MS = 15_000
-const LANGUAGES = {
+export const MAX_WAV_BYTES = WAV_HEADER_SIZE + MAX_PCM_SIZE
+export const LANGUAGES = {
 	en: "English",
 	"zh-Hans": "Simplified Chinese",
 	"zh-Hant": "Traditional Chinese",

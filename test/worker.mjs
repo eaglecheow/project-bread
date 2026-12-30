@@ -1,16 +1,32 @@
-import { readFileSync } from "node:fs"
+import { globSync, readFileSync } from "node:fs"
 import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 
 const config = JSON.parse(readFileSync("wrangler.jsonc", "utf8"))
+const durableObjects = Object.fromEntries((config.durable_objects?.bindings ?? []).map(
+	({ name, class_name }) => [name, { className: class_name, useSQLite: true }],
+))
 
-export function startWorker(bindings, outboundService) {
-	const options = convertV4MiniflareOptions({
+export function workerOptions({ bindings, outboundService, now, https = false }) {
+	const modules = [config.main, ...globSync("server/*.mjs")].map(path => ({ type: "ESModule", path }))
+	if (now !== undefined) {
+		modules.unshift({
+			type: "ESModule",
+			path: "clock.mjs",
+			contents: `Date.now = () => ${now}; export { default } from "./${config.main}"; export * from "./${config.main}"`,
+		})
+	}
+	return convertV4MiniflareOptions({
 		cf: false,
-		modules: true,
-		scriptPath: config.main,
+		host: "127.0.0.1",
+		https,
+		modules,
 		compatibilityDate: config.compatibility_date,
+		durableObjects,
 		bindings: { ...config.vars, ...bindings },
 		outboundService,
 	})
-	return new Miniflare(options)
+}
+
+export function startWorker(bindings, outboundService, https = false) {
+	return new Miniflare(workerOptions({ bindings, outboundService, https }))
 }

@@ -4,8 +4,11 @@ import { startWorker } from "./worker.mjs"
 
 test("GET /health reports key availability without calling any paid service", async (t) => {
 	let requests = 0
-	for (const configured of [false, true]) {
-		const env = configured ? { OPENAI_API_KEY: "not-a-real-key" } : {}
+	for (const [env, configured] of [
+		[{}, false],
+		[{ OPENAI_API_KEY: "not-a-real-key" }, true],
+		[{ OPENAI_API_KEY_TEST: "test-only" }, true],
+	]) {
 		const worker = startWorker(env, () => {
 			requests++
 			return new Response(null, { status: 500 })
