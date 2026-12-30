@@ -1,8 +1,28 @@
-# English and Chinese terms in the 2026 Holy Word for Morning Revival
+# English and Chinese church terms
 
-Use these translations to check sermon vocabulary. Each row points to an example in the bilingual PDF, counting the cover as page 1. The wording can vary with the sentence. For example, the books use both 基督的身体 on its own and 基督身体 in 基督身体的实际.
+Use these translations to check sermon vocabulary. The tables cite PDF pages, counting the cover as page 1. The wording can vary with the sentence. For example, the books use both 基督的身体 on its own and 基督身体 in 基督身体的实际.
 
-In Bread, choose **Add HWMR terms** to review the [suggested caption corrections](../site/hwmr.mjs). Each suggestion changes a possible caption to the book’s wording in the same language. For example, `教会生活 = 召会生活` keeps the verb in `教会我们` intact. The captions on the left are suggested variants. Check them against a live sample before a meeting. Some terms below are for reference only.
+In Bread, choose **Add HWMR terms** to review the [suggested caption corrections](../site/hwmr.mjs). Each suggestion changes a possible caption to the published wording in the same language. For example, `教会生活 = 召会生活` keeps the verb in `教会我们` intact. The captions on the left are suggested variants. Check them against a live sample before a meeting. Some terms below are for reference only.
+
+## Additional phrases from Morning Watch
+
+The Church in New York City publishes [expanded weekly readings](https://www.churchinnyc.org/morning-watch/) in separate English and Chinese PDFs. The 2024 to 2026 posts yielded 155 distinct weekly pairs after removing duplicate links and checking the Monday dates inside the files.
+
+The count shows how many weeks contain both phrases in their respective PDFs. Each week counts once. English matches ignore case and use whole words. Chinese matches ignore spaces and line breaks. The linked examples show the phrases in context. The counts do not measure caption errors.
+
+| English | 简体中文 | Weeks out of 155 | English PDF | Chinese PDF |
+| --- | --- | ---: | --- | --- |
+| Lord Jesus Christ | 主耶稣基督 | 98 | [p. 2](https://www.churchinnyc.org/wp-content/uploads/2026/12/20261221_JST_WK11_EXP.pdf#page=2) | [p. 1](https://www.churchinnyc.org/wp-content/uploads/2026/12/20261221-ExpMW-CHN.pdf#page=1) |
+| Spirit of God | 神的灵 | 51 | [p. 1](https://www.churchinnyc.org/wp-content/uploads/2026/12/20261221_JST_WK11_EXP.pdf#page=1) | [p. 1](https://www.churchinnyc.org/wp-content/uploads/2026/12/20261221-ExpMW-CHN.pdf#page=1) |
+| Spirit of life | 生命之灵 | 17 | [p. 6](https://www.churchinnyc.org/wp-content/uploads/2026/09/20260914_English_EXP.pdf#page=6) | [p. 6](https://www.churchinnyc.org/wp-content/uploads/2026/09/20260914_Chinese_Exp-1.pdf#page=6) |
+| Spirit of Christ | 基督的灵 | 14 | [p. 1](https://www.churchinnyc.org/wp-content/uploads/2026/09/20260921_English_EXP.pdf#page=1) | [p. 1](https://www.churchinnyc.org/wp-content/uploads/2026/09/20260921_Chinese_Exp.pdf#page=1) |
+| seven churches | 七个召会 | 14 | [p. 1](https://www.churchinnyc.org/wp-content/uploads/2026/12/20261221_JST_WK11_EXP.pdf#page=1) | [p. 1](https://www.churchinnyc.org/wp-content/uploads/2026/12/20261221-ExpMW-CHN.pdf#page=1) |
+| church meetings | 召会聚会 | 6 | [p. 4](https://www.churchinnyc.org/wp-content/uploads/2026/11/20261109_English_EXP.pdf#page=4) | [p. 4](https://www.churchinnyc.org/wp-content/uploads/2026/11/20261109-Chinese_Exp.pdf#page=4) |
+| ground of the church | 召会的立场 | 4 | [p. 6](https://www.churchinnyc.org/wp-content/uploads/2026/07/20260727_English_EXP.pdf#page=6) | [p. 5](https://www.churchinnyc.org/wp-content/uploads/2026/07/20260727_Chinese_Exp.pdf#page=5) |
+
+Bread capitalizes the first four English phrases. The last three suggestions change 教会 to 召会 only within the listed Chinese phrases. The existing rule for 神的教会 already covers 活神的教会.
+
+## Holy Word for Morning Revival, 2026 editions
 
 | PDF | 2026 edition |
 | --- | --- |
@@ -10,7 +30,7 @@ In Bread, choose **Add HWMR terms** to review the [suggested caption corrections
 | JST | June Semiannual Training, *The Believers (1)* |
 | IMDBC | International Memorial Day Blending Conference, *The Great Need for a New Revival* |
 
-## The church and the Body
+### The church and the Body
 
 | English | 简体中文 | PDF page |
 | --- | --- | --- |
@@ -29,7 +49,7 @@ In Bread, choose **Add HWMR terms** to review the [suggested caption corrections
 | the believers | 信徒 | IMDBC 24 |
 | the new man | 新人 | JST 18 |
 
-## God and His economy
+### God and His economy
 
 | English | 简体中文 | PDF page |
 | --- | --- | --- |
@@ -47,7 +67,7 @@ In Bread, choose **Add HWMR terms** to review the [suggested caption corrections
 | the Israel of God | 神的以色列 | ITEROS 7 |
 | the good land | 美地 | ITEROS 73 |
 
-## Christ and the Spirit
+### Christ and the Spirit
 
 | English | 简体中文 | PDF page |
 | --- | --- | --- |
@@ -66,7 +86,7 @@ In Bread, choose **Add HWMR terms** to review the [suggested caption corrections
 | the law of the Spirit of life | 生命之灵的律 | IMDBC 46 |
 | the mingled spirit | 调和的灵 | IMDBC 47 |
 
-## Salvation and Christian living
+### Salvation and Christian living
 
 | English | 简体中文 | PDF page |
 | --- | --- | --- |

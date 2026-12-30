@@ -47,6 +47,20 @@ test("HWMR corrects church phrases without changing the verb 教会 or unrelated
 	assert.deepEqual(en("irit and the body of christ."), ["The life-giving Spirit and the Body of Christ."])
 })
 
+test("HWMR corrects additional church terms across split captions", () => {
+	const en = captions("en", hwmrGlossary)
+	en("We read about the lord jesus ch")
+	en("rist, the spirit of god, the spirit of li")
+	assert.deepEqual(en("fe, the spirit of christ, and a spirit of goodwill."), [
+		"We read about the Lord Jesus Christ, the Spirit of God, the Spirit of life, the Spirit of Christ, and a spirit of goodwill.",
+	])
+	const zh = captions("zh", hwmrGlossary)
+	zh("他教会我们认识七个教")
+	zh("会、教会的立")
+	zh("场与教会聚")
+	assert.deepEqual(zh("会，也谈到圣灵。"), ["他教会我们认识七个召会、召会的立场与召会聚会，也谈到圣灵。"])
+})
+
 test("a partial match can change as new letters arrive, without replacing the result again", () => {
 	const send = captions("en")
 	assert.deepEqual(send("holy"), ["Holy"])

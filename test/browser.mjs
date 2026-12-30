@@ -570,8 +570,10 @@ test("a host adds and edits HWMR terms without replacing their glossary draft", 
 	for (const entry of [
 		{ lang: "en", from: "BODY OF CHRIST", to: "Christ’s Body" },
 		{ lang: "en", from: "triune god", to: "The Triune God" },
+		{ lang: "en", from: "lord jesus christ", to: "Lord Jesus Christ" },
 		{ lang: "zh", from: "圣林", to: "圣灵" },
 		{ lang: "zh", from: "BODY OF CHRIST", to: "基督的身体" },
+		{ lang: "zh", from: "教会的立场", to: "召会的立场" },
 	]) {
 		assert.deepEqual(glossary.find(pair => pair.lang === entry.lang && pair.from === entry.from), entry)
 	}
