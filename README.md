@@ -26,6 +26,14 @@ Each listener starts in **Standard**. To change modes or switch languages while 
 
 Both streaming modes send audio during pauses. Stop the microphone during breaks to avoid paying for silence. Realtime Translate also produces translated audio. The Worker discards that audio and sends only text to the browser.
 
+### Correct church terms in Realtime Translate
+
+Before you generate a code, open **Realtime Translate glossary**. Use the words you saw in a test caption on the left and the wording from your sermon notes on the right. Paste one pair per line in the matching output language, such as `holy sprite = Holy Spirit` for English or `圣林 = 圣灵` for Chinese. You can also paste two tab-separated columns. Use up to 50 pairs in total and 64 characters per phrase.
+
+Each listener’s browser applies the longest matching phrase once. English matches whole words regardless of case. Chinese can match within a sentence. The glossary leaves Bahasa Melayu, Standard, and Live + translate unchanged.
+
+Anyone with the code can read the glossary. Leave out private notes. The Worker stores the pairs with that code until expiry cleanup. Bread never sends the glossary to OpenAI. Each new code starts with an empty editor.
+
 ## Run locally
 
 Use Node.js 24.5 or later, npm and a current browser with microphone and AudioWorklet support. From the repository root, run `npm ci`.

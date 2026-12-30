@@ -368,3 +368,77 @@ test("listeners choose a mode for one meeting, stream captions and release the m
 	assert.ok(sockets.length >= 3)
 	for (const socket of sockets) assert.match(socket, /^wss:\/\/127\.0\.0\.1:\d+\/api\/stream$/)
 })
+
+test("a host pastes corrections for one code and listeners see only their Realtime language", async t => {
+	const url = await serve(t, () => {
+		const [client, socket] = Object.values(new WebSocketPair())
+		socket.accept()
+		const send = event => socket.send(JSON.stringify(event))
+		let lang
+		let sent = false
+		socket.addEventListener("message", ({ data }) => {
+			const event = JSON.parse(data)
+			if (event.type === "session.update") {
+				lang = event.session.audio.output.language
+				assert.deepEqual(event.session, { audio: { output: { language: lang } } })
+				send({ type: "session.updated" })
+			} else if (event.type === "session.close") {
+				send({ type: "session.output_transcript.delta", delta: lang === "zh" ? "林。" : "rite!" })
+				send({ type: "session.closed" })
+			} else if (!sent) {
+				sent = true
+				send({ type: "session.output_transcript.delta", delta: lang === "zh" ? "我们求圣" : "holy sp" })
+			}
+		})
+		return new Upgrade(null, { status: 101, webSocket: client })
+	})
+	const page = await open(await launchBrowser(t), url, 320)
+	await button(page, "Admin login").click()
+	await page.getByLabel("Admin password").fill("test-admin")
+	await button(page, "Sign in").click()
+	const editor = page.getByText("Realtime Translate glossary (optional)")
+	await editor.click()
+	const en = page.getByLabel("English captions", { exact: true })
+	const zh = page.getByLabel("Chinese captions", { exact: true })
+	assert.equal(await en.inputValue(), "")
+	await en.fill("holy sprite = Spirit\nHoly Sprite = Ghost")
+	await button(page, "Generate code").click()
+	await page.getByText(/only once per language/).waitFor()
+	await page.getByLabel("Interface language").selectOption("zh-Hans")
+	await page.getByText(/每种语言/).waitFor()
+	await page.getByLabel("界面语言").selectOption("en")
+	await en.fill("holy sprite = <b>Holy Spirit</b>\nspirit\tGhost")
+	await zh.fill("圣林")
+	await button(page, "Generate code").click()
+	await page.getByText(/between the phrases/).waitFor()
+	await zh.fill("圣林 = 圣灵")
+	assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+	await button(page, "Generate code").click()
+	await button(page, "Copy code").click()
+	const code = await page.evaluate(() => navigator.clipboard.readText())
+	assert.equal(await en.inputValue(), "")
+	await button(page, "Generate another code").click()
+	await button(page, "Copy code").click()
+	const plain = await page.evaluate(() => navigator.clipboard.readText())
+	await editor.click()
+	await en.fill("private draft")
+	await button(page, "Sign out").click()
+	assert.equal(await en.inputValue(), "")
+
+	for (const [meeting, lang, expected] of [
+		[code, "en", "<b>Holy Spirit</b>!"], [code, "zh", "我们求圣灵。"],
+		[code, "ms", "holy sprite!"], [plain, "en", "holy sprite!"],
+	]) {
+		await accessCode(page).fill(meeting)
+		await button(page, "Join meeting").click()
+		await page.getByLabel("Caption mode").selectOption("realtime")
+		await page.getByLabel("Caption language").selectOption(lang)
+		await button(page, "Start microphone").click()
+		await page.getByText(lang === "zh" ? "我们求圣" : "holy sp", { exact: true }).waitFor()
+		await button(page, "Stop microphone").click()
+		await button(page, "Start microphone").waitFor()
+		assert.equal(await page.getByRole("log").textContent(), expected)
+		assert.equal(await page.locator("#captions b").count(), 0)
+		await button(page, "Leave meeting").click()
+	}
+})

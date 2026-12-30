@@ -1,5 +1,5 @@
 import { startMicrophone } from "./microphone.mjs"
-import { realtimeCorrections } from "./glossary.mjs"
+import { glossaryProblem, realtimeCorrections } from "./glossary.mjs"
 import { strings } from "./strings.mjs"
 
 const byId = (id) => document.getElementById(id)
@@ -15,6 +15,8 @@ const directLanguages = [
 ]
 const accessCode = byId("access-code")
 const password = byId("admin-password")
+const glossary = byId("glossary")
+const glossaryFields = [...glossary.querySelectorAll("textarea")]
 const slots = [...document.querySelectorAll(".code-slots span")]
 const captionScroll = byId("caption-scroll")
 const captionLog = byId("captions")
@@ -209,7 +211,8 @@ function requestError(error, forCaption = false) {
 
 function openSession(kind, result) {
 	if (typeof result?.token !== "string" || !result.token ||
-		!Number.isSafeInteger(result.expiresAt) || !Number.isSafeInteger(result.serverTime)) {
+		!Number.isSafeInteger(result.expiresAt) || !Number.isSafeInteger(result.serverTime) ||
+		(result.glossary !== undefined && glossaryProblem(result.glossary))) {
 		throw new ApiError(502)
 	}
 	const current = {
@@ -243,6 +246,7 @@ function closeSession(view = "join", error = "", focus = true) {
 	captionMode.value = "standard"
 	updateMode()
 	captionLanguage.value = interfaceSelect.value
+	clearGlossary()
 	byId("code-result").hidden = true
 	byId("created-code").textContent = ""
 	byId("code-expiry").textContent = ""
@@ -313,21 +317,66 @@ byId("sign-out").addEventListener("click", () => {
 	void post("/api/admin/logout", { token: current.token, keepalive: true }).catch(() => {})
 })
 
+function clearGlossaryError() {
+	setCopy(byId("glossary-error"), "")
+	for (const field of glossaryFields) field.removeAttribute("aria-invalid")
+}
+
+glossary.addEventListener("input", clearGlossaryError)
+
+function clearGlossary() {
+	clearGlossaryError()
+	glossary.open = false
+	for (const field of glossaryFields) {
+		field.value = ""
+		field.disabled = false
+	}
+}
+
+function readGlossary() {
+	const entries = []
+	const rows = []
+	for (const field of glossaryFields) {
+		for (const match of field.value.matchAll(/[^\n]+/g)) {
+			const line = match[0]
+			if (!line.trim()) continue
+			const parts = line.split(/[=＝\t]/)
+			entries.push({ lang: field.lang, from: parts[0].trim(), to: parts.length === 2 ? parts[1].trim() : "" })
+			rows.push({ field, start: match.index, end: match.index + line.length })
+		}
+	}
+	const problem = glossaryProblem(entries)
+	if (!problem) return entries
+	glossary.open = true
+	setCopy(byId("glossary-error"), problem.error)
+	const { field, start, end } = rows[problem.index ?? rows.length - 1]
+	field.setAttribute("aria-invalid", "true")
+	field.focus()
+	field.setSelectionRange(start, end)
+}
+
 byId("create-code").addEventListener("click", async () => {
 	const current = session
 	if (!checkSession(current)) return
+	const entries = readGlossary()
+	if (!entries) return
+	for (const field of glossaryFields) field.disabled = true
 	const button = byId("create-code")
 	const errorText = byId("admin-error")
 	button.disabled = true
 	setCopy(button, "creating")
 	setCopy(errorText, "")
 	try {
-		const result = await post("/api/admin/codes", { token: current.token, signal: current.controller.signal })
+		const result = await post("/api/admin/codes", {
+			token: current.token, signal: current.controller.signal,
+			data: entries.length ? { glossary: entries } : undefined,
+		})
 		if (!checkSession(current)) return
 		if (typeof result?.code !== "string" || !/^[A-Za-z0-9]{6}$/.test(result.code) || !Number.isFinite(result.expiresAt)) {
 			throw new ApiError(502)
 		}
 		current.code = result
+		clearGlossary()
 		byId("created-code").textContent = result.code
 		renderCodeExpiry()
 		setCopy(byId("copy-code").querySelector("span"), "copyCode")
@@ -338,6 +387,7 @@ byId("create-code").addEventListener("click", async () => {
 		else setCopy(errorText, requestError(error))
 	} finally {
 		if (session === current) {
+			for (const field of glossaryFields) field.disabled = false
 			button.disabled = false
 			setCopy(button, current.code ? "createAnother" : "createCode")
 		}
