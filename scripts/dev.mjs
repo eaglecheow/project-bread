@@ -1,9 +1,17 @@
+import { Response as Upgrade, WebSocketPair } from "miniflare"
+import { EnvHttpProxyAgent, WebSocket } from "undici"
+
 const config = "wrangler.jsonc"
 const server = { hostname: "127.0.0.1", port: 8787 }
 const captionEndpoints = new Set([
 	"https://api.openai.com/v1/audio/transcriptions",
 	"https://api.openai.com/v1/chat/completions",
 ])
+const streamEndpoints = new Set([
+	"https://api.openai.com/v1/realtime?intent=transcription",
+	"https://api.openai.com/v1/realtime/translations?model=gpt-realtime-translate",
+])
+const dispatcher = new EnvHttpProxyAgent()
 
 process.env.WRANGLER_LOG = "log"
 process.env.WRANGLER_WRITE_LOGS = "false"
@@ -13,7 +21,37 @@ process.env.X_LOCAL_OBSERVABILITY = "false"
 
 const { unstable_getVarsForDev, unstable_startWorker } = await import("wrangler")
 
+function bridge(request) {
+	const provider = new WebSocket(request.url.replace("https:", "wss:"), {
+		dispatcher, headers: { Authorization: request.headers.get("Authorization") },
+	})
+	return new Promise(resolve => {
+		const timeout = setTimeout(() => provider.close(), 10_000)
+		const fail = () => {
+			clearTimeout(timeout)
+			resolve(new Response(null, { status: 502 }))
+		}
+		provider.onerror = provider.onclose = fail
+		provider.onopen = () => {
+			clearTimeout(timeout)
+			const [client, socket] = Object.values(new WebSocketPair())
+			socket.accept()
+			for (const [source, target] of [[provider, socket], [socket, provider]]) {
+				source.addEventListener("message", ({ data }) => {
+					if (target.readyState === WebSocket.OPEN) target.send(data)
+				})
+				source.addEventListener("close", () => target.close())
+				source.addEventListener("error", () => target.close())
+			}
+			resolve(new Upgrade(null, { status: 101, webSocket: client }))
+		}
+	})
+}
+
 async function outboundService(request) {
+	if (request.method === "GET" && request.headers.get("Upgrade") === "websocket" && streamEndpoints.has(request.url)) {
+		return bridge(request)
+	}
 	if (request.method !== "POST" || !captionEndpoints.has(request.url)) {
 		return new Response(null, { status: 403 })
 	}

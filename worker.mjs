@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers"
 import { caption, LANGUAGES, MAX_WAV_BYTES } from "./server/caption.mjs"
+import { streamCaptions } from "./server/stream.mjs"
 
 const minute = 60_000
 const hour = 60 * minute
@@ -66,14 +67,14 @@ export class Meeting extends DurableObject {
 			return this.#session("member", code.expiresAt)
 		}
 
-		const member = path === "/api/captions"
+		const member = path === "/api/captions" || path === "/api/stream"
 		const id = (member ? "member:" : "admin:") + credential
-		const [session] = this.sql.exec("SELECT 1 FROM access WHERE id = ?", id)
+		const [session] = this.sql.exec("SELECT expiresAt FROM access WHERE id = ?", id)
 		if (!session) return unauthorized
 		if (member) {
 			return this.#throttle(
 				[id, 30], ["captions", 360], ["daily", this.env.DAILY_CAPTION_LIMIT, 24 * hour],
-			) ?? { ok: true }
+			) ?? session
 		}
 		if (path === "/api/admin/logout") {
 			this.sql.exec("DELETE FROM access WHERE id = ?", id)
@@ -147,7 +148,8 @@ export default {
 		const json = (body, status = 200) => Response.json(body, { headers, status })
 		if (request.method === "GET" && path === "/health") return json({ keyConfigured: Boolean(key) })
 		const expected = contentTypes.get(path)
-		if (expected === undefined) return json({ error: "not_found" }, 404)
+		const stream = path === "/api/stream"
+		if (!stream && expected === undefined) return json({ error: "not_found" }, 404)
 
 		try {
 			const origin = new URL(env.APP_ORIGIN)
@@ -157,18 +159,22 @@ export default {
 			}
 			if (request.headers.get("Origin") !== origin.origin) return json({ error: "forbidden" }, 403)
 			headers["Access-Control-Allow-Origin"] = origin.origin
-			if (request.method === "OPTIONS") {
+			if (!stream && request.method === "OPTIONS") {
 				headers["Access-Control-Allow-Methods"] = "POST"
 				headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
 				headers["Access-Control-Max-Age"] = "600"
 				return new Response(null, { status: 204, headers })
 			}
-			if (request.method !== "POST") return json({ error: "method_not_allowed" }, 405)
+			if (request.method !== (stream ? "GET" : "POST")) return json({ error: "method_not_allowed" }, 405)
 			if (!key || !env.ADMIN_PASSWORD?.trim() || !env.MEETING ||
 				!Number.isSafeInteger(env.DAILY_CAPTION_LIMIT) || env.DAILY_CAPTION_LIMIT < 1) {
 				return json({ error: "misconfigured" }, 503)
 			}
 
+			if (stream) {
+				if (url.search || request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return json(invalid, 400)
+				return streamCaptions(key, token => authorize(request, env, path, null, token))
+			}
 			const token = request.headers.get("Authorization")?.match(/^Bearer ([a-f0-9-]{36})$/i)?.[1]
 			if (expected !== "application/json" && !token) return json(unauthorized, 401)
 			const audio = expected === "audio/wav"
