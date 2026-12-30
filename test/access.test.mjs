@@ -97,6 +97,47 @@ test("one shared code keeps its issue deadline across reloads, late joins and a 
 	assert.equal((await join(second.code)).expiresAt, second.expiresAt)
 })
 
+test("a glossary belongs to one code across reloads and expires with that code", async t => {
+	const { post, login, issue, join, advanceTo, requests } = service(t)
+	const { token } = await login()
+	const glossary = [
+		{ lang: "en", from: "holy sprite", to: "Holy Spirit" },
+		{ lang: "zh", from: "圣林", to: "圣灵" },
+	]
+	const first = await post("admin/codes", { token, body: { glossary } })
+	assert.deepEqual(Object.keys(first).sort(), ["code", "expiresAt"])
+	const listener = await join(first.code)
+	assert.deepEqual(listener.glossary, glossary)
+	await post("admin/codes", { token: listener.token, body: { glossary }, status: 401 })
+	await advanceTo(start + hour)
+	const second = await issue(token)
+	await post("admin/logout", { token })
+	assert.equal((await join(second.code)).glossary, undefined)
+	assert.deepEqual((await join(first.code.toLowerCase())).glossary, glossary)
+	await advanceTo(first.expiresAt)
+	assert.deepEqual(await post("join", { body: { code: first.code }, status: 401 }), { error: "unauthorized" })
+	assert.equal((await join(second.code)).glossary, undefined)
+	assert.equal(requests.length, 0)
+})
+
+test("invalid glossaries never issue a code", async t => {
+	const { post, login } = service(t)
+	const { token } = await login()
+	const entry = { lang: "en", from: "holy sprite", to: "Holy Spirit" }
+	for (const glossary of [
+		null, {}, [null], [1], [{ ...entry, lang: "ms" }], [{ ...entry, to: " " }],
+		[{ ...entry, from: 123 }], [{ ...entry, from: "line\nbreak" }], [{ ...entry, to: "真".repeat(65) }],
+		[{ ...entry, notes: "private" }], [entry, { ...entry, from: "Holy Sprite" }],
+		Array.from({ length: 51 }, (_, i) => ({ ...entry, from: String(i) })),
+	]) {
+		assert.deepEqual(await post("admin/codes", { token, body: { glossary }, status: 400 }), { error: "invalid_request" })
+	}
+	await post("admin/codes", { token, body: "{", status: 400 })
+	await post("admin/codes", { token, body: "X".repeat(33_000), status: 413 })
+	await post("admin/codes", { token, body: "{}", headers: { "Content-Type": "text/plain" }, status: 415 })
+	await post("admin/codes", { token, body: { glossary: [] } })
+})
+
 test("members and admins have separate permissions and sign out only revokes this admin", async t => {
 	const { login, issue, join, post, requests } = service(t)
 	await post("admin/login", { body: { password: "wrong" }, status: 401 })
