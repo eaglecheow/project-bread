@@ -3,11 +3,12 @@
 	"private": true,
 	"type": "module",
 	"engines": {
-		"node": ">=22.19.0"
+		"node": "^22.21.0 || >=24.5.0"
 	},
 	"scripts": {
-		"dev": "wrangler dev --local --assets ./site --ip 127.0.0.1 --port 8787 --var APP_ORIGIN:http://127.0.0.1:8787",
+		"dev": "node --use-env-proxy scripts/dev.mjs",
 		"build": "node scripts/pages.mjs",
+		"check:live": "node --use-env-proxy scripts/check-live.mjs",
 		"test": "node --test test/*.test.mjs",
 		"test:browser": "node --test test/browser.mjs"
 	},
