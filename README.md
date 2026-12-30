@@ -6,7 +6,7 @@ Bread turns mixed English and Mandarin speech into live text. Each listener choo
 
 ## At a meeting
 
-1. The host opens **Admin login**, enters the admin password, and selects **Generate code**. Share the six-character code privately. The expiry time appears below the code in the host’s local time.
+1. The host opens **Admin login**, enters the admin password and can [add Realtime terms](#correct-church-terms-in-realtime-translate) before selecting **Generate code**. Share the six-character code privately. The expiry time appears below the code in the host’s local time.
 2. Enter the code on your own device. Choose a [caption mode and language](docs/captions.png). The globe switches the interface between English and Simplified Chinese.
 3. Get everyone’s consent before choosing **Start microphone**. Grant the browser permission. Each listener’s microphone picks up the room independently. The host does not broadcast a shared audio feed.
 4. Use **A−** and **A+** to adjust text size. In Standard mode, you can change language for the next clip.
@@ -28,11 +28,14 @@ Both streaming modes send audio during pauses. Stop the microphone during breaks
 
 ### Correct church terms in Realtime Translate
 
-Before you generate a code, open **Realtime Translate glossary**. Use the words you saw in a test caption on the left and the wording from your sermon notes on the right. Paste one pair per line in the matching output language, such as `holy sprite = Holy Spirit` for English or `圣林 = 圣灵` for Chinese. You can also paste two tab-separated columns. Use up to 50 pairs in total and 64 characters per phrase.
+1. Sign in as a host and open the [Realtime Translate glossary](docs/glossary.png) before generating a code.
+2. Choose **Add HWMR terms** for suggestions based on the [2026 English and Simplified Chinese editions](docs/hwmr-terms.md) of *Holy Word for Morning Revival*. Edit or remove any lines. Your existing entries take priority.
+3. To add your own corrections, put the caption you saw on the left and the wording you prefer on the right. Use one line per pair, such as `life giving spirit = life-giving Spirit` under **English captions** or `教会生活 = 召会生活` under **Chinese captions**. You can also paste two tab-separated columns. Both fields share a limit of 50 pairs, with up to 64 characters per phrase.
+4. Choose **Generate code**. Check the saved count before sharing the code. Each new code starts with an empty editor.
 
-Each listener’s browser applies the longest matching phrase once. English matches whole words regardless of case. Chinese can match within a sentence. The glossary leaves Bahasa Melayu, Standard, and Live + translate unchanged.
+Each listener’s browser corrects the displayed text as it arrives. It applies the longest matching phrase once. English matches whole words regardless of case. Chinese matches the characters you enter, including the script. Use specific phrases. For example, changing every occurrence of 教会 would also change the verb in 教会我们. The glossary leaves Bahasa Melayu, Standard, and Live + translate unchanged.
 
-Anyone with the code can read the glossary. Leave out private notes. The Worker stores the pairs with that code until expiry cleanup. Bread never sends the glossary to OpenAI. Each new code starts with an empty editor.
+Anyone with the code can read the corrections. Leave out private notes. Bread never sends the glossary to OpenAI. The glossary only affects matching caption text. It cannot change what the model hears or the audio it generates.
 
 ## Run locally
 
@@ -84,7 +87,7 @@ To inspect the static output locally, run `BREAD_API_ORIGIN=https://project-brea
 
 ## Privacy, cost and limits
 
-- Bread holds session tokens and the latest 120 captions in tab memory. It keeps no audio or caption history on its own server. The Worker stores hashes of access codes, tokens and client addresses for authentication and rate limits, plus expiry times and counters. It discards expired records on subsequent access.
+- Bread holds session tokens, the meeting glossary and the latest 120 captions in tab memory. It keeps no audio or caption history on its own server. The Worker stores each code’s optional glossary as plain text alongside the hashed code. It also stores hashes of tokens and client addresses, expiry times and counters for authentication and rate limits. It discards expired records on subsequent access.
 - Each active listener uses the project’s API quota. The Worker sends audio to OpenAI. Standard and Live + translate also send transcripts for translation. Review [OpenAI’s data controls](https://platform.openai.com/docs/guides/your-data) before using Bread with sensitive conversations. Automated captions can contain errors.
 - Standard accepts mono, 16 kHz, 16-bit PCM WAV clips up to eight seconds. The Worker rejects malformed clips and skips digital silence.
 - Streaming modes send continuous 24 kHz mono PCM16 audio, including silence, in 200 ms frames through the Worker’s `/api/stream` WebSocket. Silence can incur charges. Each stream ends after 55 minutes, when access expires, or after eight seconds without frames. Start again to continue if your meeting is still active. Stop allows up to 12 seconds for final captions. Leaving cancels the stream.
