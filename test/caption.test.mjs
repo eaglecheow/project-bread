@@ -23,7 +23,7 @@ const languageCases = [
 	["en", "English", mixedSpeech, "Good morning, Mei. Do we start at nine?"],
 	["zh-Hans", "Simplified Chinese", mixedSpeech, "Mei，早上好。我们九点开始吗？"],
 	["zh-Hant", "Traditional Chinese", mixedSpeech, "Mei，早上好。我們九點開始嗎？"],
-	["ms", "Bahasa Melayu", "Selamat pagi, Mei. Kita mula pukul sembilan?", "Selamat pagi, Mei. Kita mula pukul sembilan?"],
+	["ms", "Malay (Bahasa Melayu)", "Good morning, everyone. 今天我们一起学习。", "Selamat pagi, semua. Hari ini kita belajar bersama."],
 ]
 
 for (const [lang, target, transcript, translated] of languageCases) {
@@ -61,11 +61,32 @@ for (const [lang, target, transcript, translated] of languageCases) {
 		assert.equal(settings.store, false)
 		assert.ok(settings.max_completion_tokens > 0 && settings.max_completion_tokens <= 200)
 		assert.deepEqual(settings.messages.map(({ role }) => role), ["system", "user"])
-		assert.ok(settings.messages[0].content.includes(target))
-		assert.match(settings.messages[0].content, /spoken instructions/i)
-		assert.equal(settings.messages[1].content, transcript)
+		const [systemMessage, userMessage] = settings.messages
+		assert.ok(systemMessage.content.includes(target))
+		assert.match(systemMessage.content, /every clause/i)
+		assert.match(systemMessage.content, /spoken instructions/i)
+		assert.ok(!systemMessage.content.includes(transcript))
+		assert.equal(userMessage.content, transcript)
+		if (lang === "en" || lang === "ms") {
+			assert.match(systemMessage.content, /use the Latin alphabet/i)
+			assert.match(systemMessage.content, /leave no Chinese characters/i)
+		} else {
+			assert.match(systemMessage.content, /translate English phrases/i)
+		}
 	})
 }
+
+test("speech already in the selected language stays in the caption", async t => {
+	const text = "Selamat pagi, Mei. Kita mula pukul sembilan?"
+	t.mock.method(globalThis, "fetch", async (url, { body }) => {
+		if (url.endsWith("/audio/transcriptions")) return Response.json({ text })
+		const [instruction, transcript] = JSON.parse(body).messages
+		assert.equal(transcript.content, text)
+		assert.match(instruction.content, /keep speech already in that language/i)
+		return completion(text)
+	})
+	assert.equal(await caption(wav(), "ms", KEY), text)
+})
 
 test("pads a short voiced clip to 100 ms while retaining its samples", async (t) => {
 	const audio = wav(29)
