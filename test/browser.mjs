@@ -52,12 +52,13 @@ const button = (page, name) => page.getByRole("button", { name, exact: true })
 const accessCode = page => page.getByLabel("6-character access code")
 const tracks = page => page.evaluate(() => window.tracks.map(track => track.readyState))
 
-async function open(browser, url, width) {
+async function open(browser, url, width, clockOffset = 0) {
 	const page = await browser.newPage({
 		permissions: ["microphone", "clipboard-read", "clipboard-write"],
 		viewport: { width, height: 800 },
 	})
 	page.setDefaultTimeout(20_000)
+	if (clockOffset) await page.clock.install({ time: new Date(Date.now() + clockOffset) })
 	await page.addInitScript(() => {
 		window.tracks = []
 		const media = navigator.mediaDevices
@@ -75,10 +76,15 @@ async function open(browser, url, width) {
 }
 
 test("admin shares one code, two listeners join, live captions are text only and the mic stops", async t => {
+	let upstreamDown = false
 	const received = []
 	const transcript = "Good morning. 今天我们一起学习。"
-	const translated = "大家早上好。今天我们一起学习。"
+	const translated = "大家早上好。今天我们一起学习。<b>欢迎</b>"
 	const url = await serve(t, async request => {
+		if (upstreamDown) {
+			await request.arrayBuffer()
+			return new Response("private service details", { status: 500 })
+		}
 		const path = new URL(request.url).pathname
 		if (path === "/v1/audio/transcriptions") {
 			const form = await request.formData()
@@ -118,6 +124,9 @@ test("admin shares one code, two listeners join, live captions are text only and
 	await accessCode(listener).fill(code === "ABC123" ? "ZXV123" : "ABC123")
 	await button(listener, "Join meeting").click()
 	await listener.getByText(/invalid or has expired/i).waitFor()
+	await accessCode(listener).fill("abc")
+	await accessCode(listener).press("Enter")
+	await listener.getByText(/enter all 6 letters/i).waitFor()
 	await accessCode(listener).fill(code.toLowerCase())
 	await accessCode(listener).press("Enter")
 	await listener.getByLabel("Caption language").selectOption("zh-Hans")
@@ -130,10 +139,22 @@ test("admin shares one code, two listeners join, live captions are text only and
 	await button(listener, "Start microphone").click()
 	await listener.getByText(translated, { exact: true }).first().waitFor()
 	assert.deepEqual(await tracks(listener), ["live"])
+	for (const [width, height] of [[320, 568], [568, 320], [1024, 500], [390, 844]]) {
+		await listener.setViewportSize({ width, height })
+		const stop = await button(listener, "Stop microphone").boundingBox()
+		assert.ok(stop.y >= 0 && stop.y + stop.height <= height, "Stop should be visible at " + width)
+		assert.ok(await listener.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+	}
 	await button(listener, "Stop microphone").click()
 	await button(listener, "Start microphone").waitFor()
 	assert.deepEqual(await tracks(listener), ["ended"])
-	assert.equal(await listener.locator("audio,video").count(), 0)
+	assert.equal(await listener.locator("audio,video,#captions b").count(), 0)
+	const size = () => listener.getByRole("log").locator("p").first().evaluate(p => parseFloat(getComputedStyle(p).fontSize))
+	const initialSize = await size()
+	await button(listener, "Increase caption size").click()
+	assert.ok(await size() > initialSize)
+	await button(listener, "Decrease caption size").click()
+	assert.equal(await size(), initialSize)
 	assert.equal(await listener.getByRole("log").locator("p").first().getAttribute("lang"), "zh-Hans")
 	assert.equal(received[0].wav.toString("ascii", 0, 4), "RIFF")
 	assert.equal(received[0].wav.readUInt32LE(24), 16_000)
@@ -143,6 +164,7 @@ test("admin shares one code, two listeners join, live captions are text only and
 	await button(listener, "Leave meeting").click()
 	await accessCode(listener).waitFor()
 	assert.equal(await listener.getByText(translated).count(), 0)
+	assert.deepEqual(await listener.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie]), [0, 0, ""])
 
 	await admin.evaluate(() => {
 		navigator.mediaDevices.getUserMedia = async () => { throw new DOMException("", "NotAllowedError") }
@@ -150,4 +172,31 @@ test("admin shares one code, two listeners join, live captions are text only and
 	await button(admin, "Start microphone").click()
 	await admin.getByText(/microphone access was denied/i).waitFor()
 	await button(admin, "Start microphone").waitFor()
+
+	const late = await open(browser, url, 320, 6 * 3_600_000)
+	await late.getByLabel("Interface language").selectOption("zh-Hans")
+	await late.getByLabel("6 位访问码").fill(code)
+	await button(late, "加入会议").click()
+	const choice = late.getByLabel("字幕语言")
+	await choice.waitFor()
+	assert.equal(await choice.inputValue(), "zh-Hans")
+	await choice.selectOption("zh-Hant")
+	await late.getByLabel("界面语言").selectOption("en")
+	assert.equal(await late.getByLabel("Caption language").inputValue(), "zh-Hant")
+	await button(late, "Start microphone").click()
+	await button(late, "Stop microphone").waitFor()
+	assert.deepEqual(await tracks(late), ["live"])
+	await late.clock.fastForward(3 * 3_600_000 + 500)
+	await late.getByText(/meeting access has ended/i).waitFor()
+	assert.deepEqual(await tracks(late), ["ended"])
+	assert.equal(await late.locator("#captions p").count(), 0)
+
+	upstreamDown = true
+	await accessCode(listener).fill(code)
+	await button(listener, "Join meeting").click()
+	await button(listener, "Start microphone").click()
+	await listener.getByText(/caption service is unavailable/i).waitFor()
+	assert.equal(await listener.getByText("private service details").count(), 0)
+	assert.deepEqual(await tracks(listener), ["ended", "ended"])
+	await button(listener, "Start microphone").waitFor()
 })

@@ -10,8 +10,13 @@ const password = byId("admin-password")
 const slots = [...document.querySelectorAll(".code-slots span")]
 const captionScroll = byId("caption-scroll")
 const captionLog = byId("captions")
+const captionPlaceholder = byId("caption-placeholder")
+const decreaseCaptionSize = byId("decrease-caption-size")
+const increaseCaptionSize = byId("increase-caption-size")
+const captionSizes = ["small", "standard", "large"]
 const maxCaptions = 120
 const maxQueuedUploads = 4
+const requestTimeout = 22_000
 
 const views = {
 	join: { section: byId("join-view"), action: byId("open-admin") },
@@ -34,10 +39,10 @@ const authentication = {
 }
 
 const micLabels = {
-	stopped: "startMic",
-	starting: "cancelMic",
-	listening: "stopMic",
-	finishing: "finishingButton",
+	stopped: { button: "startMic", placeholder: "captionsStopped" },
+	starting: { button: "cancelMic", placeholder: "captionsStarting" },
+	listening: { button: "stopMic", placeholder: "captionsListening" },
+	finishing: { button: "finishingButton", placeholder: "captionsFinishing" },
 }
 
 let dictionary = strings.en
@@ -146,9 +151,10 @@ interfaceSelect.addEventListener("change", () => {
 })
 
 class ApiError extends Error {
-	constructor(status) {
+	constructor(status, retryAfter) {
 		super()
 		this.status = status
+		this.retryAfter = retryAfter
 	}
 }
 
@@ -164,37 +170,51 @@ async function post(path, { signal, token, data, audio, keepalive } = {}) {
 		headers["Content-Type"] = "audio/wav"
 		body = audio
 	}
-	const response = await fetch(new URL(path, apiOrigin), {
-		method: "POST", headers, body, signal, keepalive,
-		credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer",
-	})
-	if (!response.ok) throw new ApiError(response.status)
-	if (keepalive || response.status === 204) return
-	return response.json()
+	const request = new AbortController()
+	const abort = () => request.abort(signal.reason)
+	if (signal?.aborted) abort()
+	else signal?.addEventListener("abort", abort, { once: true })
+	const timer = window.setTimeout(() => {
+		request.abort(new DOMException("Request timed out", "TimeoutError"))
+	}, requestTimeout)
+	try {
+		const response = await fetch(new URL(path, apiOrigin), {
+			method: "POST", headers, body, signal: request.signal, keepalive,
+			credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer", redirect: "error",
+		})
+		if (!response.ok) throw new ApiError(response.status, Number(response.headers.get("Retry-After")))
+		if (keepalive || response.status === 204) return
+		return await response.json()
+	} finally {
+		clearTimeout(timer)
+		signal?.removeEventListener("abort", abort)
+		request.abort()
+	}
 }
 
 function requestError(error, forCaption = false) {
-	if (error.status === 429) return "throttled"
+	if (error.status === 429) return error.retryAfter >= 60 ? "throttledLater" : "throttled"
+	if (error.name === "TimeoutError") return forCaption ? "captionTimeout" : "timeout"
 	if (error instanceof TypeError) return forCaption ? "captionNetwork" : "network"
 	return forCaption ? "captionService" : "service"
 }
 
 function openSession(kind, result) {
-	if (typeof result?.token !== "string" || !result.token || !Number.isFinite(result.expiresAt)) {
+	if (typeof result?.token !== "string" || !result.token ||
+		!Number.isSafeInteger(result.expiresAt) || !Number.isSafeInteger(result.serverTime)) {
 		throw new ApiError(502)
 	}
 	const current = {
-		kind, token: result.token, expiresAt: result.expiresAt,
+		kind, token: result.token, deadline: performance.now() + (result.expiresAt - result.serverTime),
 		controller: new AbortController(), capture: null, code: null,
 	}
 	session = current
-	current.timer = window.setTimeout(() => checkSession(current), current.expiresAt - Date.now())
 	setCopy(byId("admin-error"), "")
 	setCopy(byId("meeting-error"), "")
 	setCopy(byId("create-code"), "createCode")
 	setCopy(byId("copy-code").querySelector("span"), "copyCode")
 	setMicPhase("stopped")
-	if (checkSession(current)) showView(kind)
+	if (scheduleSessionExpiry(current)) showView(kind)
 }
 
 function closeSession(view = "join", error = "", focus = true) {
@@ -210,7 +230,7 @@ function closeSession(view = "join", error = "", focus = true) {
 	}
 	captionLog.replaceChildren()
 	captionScroll.scrollTop = 0
-	byId("caption-placeholder").hidden = false
+	captionPlaceholder.hidden = false
 	captionLanguage.value = interfaceSelect.value
 	byId("code-result").hidden = true
 	byId("created-code").textContent = ""
@@ -222,10 +242,17 @@ function closeSession(view = "join", error = "", focus = true) {
 
 function checkSession(current) {
 	if (!current || session !== current) return false
-	if (Date.now() < current.expiresAt) return true
+	if (performance.now() < current.deadline) return true
 	if (current.kind === "admin") closeSession("login", "adminExpired")
 	else closeSession("join", "meetingExpired")
 	return false
+}
+
+function scheduleSessionExpiry(current) {
+	if (!checkSession(current)) return false
+	const delay = Math.min(Math.ceil(current.deadline - performance.now()), 2_147_483_647)
+	current.timer = window.setTimeout(() => scheduleSessionExpiry(current), delay)
+	return true
 }
 
 async function authenticate(form) {
@@ -327,11 +354,15 @@ byId("copy-code").addEventListener("click", async () => {
 })
 
 function setMicPhase(phase) {
+	const labels = micLabels[phase]
 	const status = byId("mic-status")
 	status.dataset.phase = phase
 	setCopy(status, phase)
+	setCopy(captionPlaceholder.querySelector("p"), labels.placeholder)
 	const button = byId("mic-button")
-	setCopy(button.querySelector("span"), micLabels[phase])
+	button.dataset.phase = phase
+	button.querySelector("use").setAttribute("href", phase === "listening" ? "#stop" : "#mic")
+	setCopy(button.querySelector("span"), labels.button)
 	button.disabled = phase === "finishing"
 }
 
@@ -348,9 +379,26 @@ function endCapture(run, error = "") {
 	setCopy(byId("meeting-error"), error)
 }
 
+function followsCaptions() {
+	return captionScroll.scrollHeight - captionScroll.clientHeight - captionScroll.scrollTop < 48
+}
+
+function changeCaptionSize(step) {
+	const size = captionSizes.indexOf(captionLog.dataset.size) + step
+	if (size < 0 || size >= captionSizes.length) return
+	const follow = followsCaptions()
+	captionLog.dataset.size = captionSizes[size]
+	decreaseCaptionSize.setAttribute("aria-disabled", String(size === 0))
+	increaseCaptionSize.setAttribute("aria-disabled", String(size === captionSizes.length - 1))
+	if (follow) captionScroll.scrollTop = captionScroll.scrollHeight
+}
+
+decreaseCaptionSize.addEventListener("click", () => changeCaptionSize(-1))
+increaseCaptionSize.addEventListener("click", () => changeCaptionSize(1))
+
 function addCaption(text, language) {
 	const top = captionScroll.scrollTop
-	const follow = captionScroll.scrollHeight - captionScroll.clientHeight - top < 48
+	const follow = followsCaptions()
 	let removedHeight = 0
 	if (captionLog.childElementCount >= maxCaptions) {
 		const oldest = captionLog.firstElementChild
@@ -361,7 +409,7 @@ function addCaption(text, language) {
 	line.lang = language
 	line.dir = "auto"
 	line.textContent = text
-	byId("caption-placeholder").hidden = true
+	captionPlaceholder.hidden = true
 	captionLog.append(line)
 	captionScroll.scrollTop = follow ? captionScroll.scrollHeight : top - removedHeight
 }
