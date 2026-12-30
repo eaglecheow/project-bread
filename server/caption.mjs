@@ -58,7 +58,7 @@ async function providerJson(path, { headers, body, signal }) {
 	signal.throwIfAborted()
 	const response = await fetch(`${OPENAI_URL}/${path}`, {
 		method: "POST",
-		redirect: "error",
+		redirect: "manual",
 		headers,
 		body,
 		signal,

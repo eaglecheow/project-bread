@@ -63,7 +63,7 @@ for (const [lang, target, transcript, translated] of languageCases) {
 		assert.equal(text.url, "https://api.openai.com/v1/chat/completions")
 		for (const request of requests) {
 			assert.equal(request.method, "POST")
-			assert.equal(request.redirect, "error")
+			assert.equal(request.redirect, "manual")
 			assert.equal(new Headers(request.headers).get("Authorization"), `Bearer ${KEY}`)
 			assert.ok(request.signal instanceof AbortSignal)
 		}
@@ -158,6 +158,7 @@ test("an empty translation returns an empty caption", async (t) => {
 })
 
 const failures = [
+	["an unexpected redirect", () => Response.redirect("https://example.org/unexpected", 307)],
 	["HTTP failure", () => new Response(UPSTREAM_DETAIL, { status: 429 })],
 	["invalid JSON", () => new Response(UPSTREAM_DETAIL)],
 	["missing text", () => Response.json({ error: UPSTREAM_DETAIL })],
