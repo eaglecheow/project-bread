@@ -183,12 +183,11 @@ async function post(path, { signal, token, data, audio, keepalive } = {}) {
 			credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer", redirect: "error",
 		})
 		if (!response.ok) throw new ApiError(response.status, Number(response.headers.get("Retry-After")))
-		if (keepalive || response.status === 204) return
+		if (response.status === 204) return
 		return await response.json()
 	} finally {
 		clearTimeout(timer)
 		signal?.removeEventListener("abort", abort)
-		request.abort()
 	}
 }
 

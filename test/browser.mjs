@@ -116,7 +116,12 @@ test("admin shares one code, two listeners join, live captions are text only and
 	await button(admin, "Copy code").click()
 	const code = await admin.evaluate(() => navigator.clipboard.readText())
 	assert.match(code, /^[A-Z0-9]{6}$/)
+	const signingOut = admin.waitForEvent("requestfinished", {
+		predicate: request => request.url().endsWith("/api/admin/logout"),
+	})
 	await button(admin, "Sign out").click()
+	const signedOut = await signingOut
+	assert.equal((await signedOut.response()).status(), 200)
 	await accessCode(admin).waitFor()
 	assert.deepEqual(await tracks(admin), [])
 
