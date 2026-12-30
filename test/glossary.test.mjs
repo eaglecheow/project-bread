@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { realtimeCorrections } from "../site/glossary.mjs"
+import { glossaryProblem, realtimeCorrections } from "../site/glossary.mjs"
+import { hwmrGlossary } from "../site/hwmr.mjs"
 
 const glossary = [
 	{ lang: "en", from: "holy", to: "Holy" },
@@ -12,8 +13,8 @@ const glossary = [
 	{ lang: "zh", from: "spirit", to: "灵" },
 ]
 
-function captions(lang) {
-	const correct = realtimeCorrections(glossary, lang)
+function captions(lang, entries = glossary) {
+	const correct = realtimeCorrections(entries, lang)
 	const history = []
 	return delta => {
 		const { lines, stable } = correct(delta)
@@ -22,6 +23,29 @@ function captions(lang) {
 		return visible
 	}
 }
+
+test("each HWMR suggestion works across every split and preserves the preferred wording", () => {
+	assert.equal(glossaryProblem(hwmrGlossary), undefined)
+	for (const { lang, from, to } of hwmrGlossary) {
+		for (let split = 1; split < from.length; split++) {
+			const send = captions(lang, hwmrGlossary)
+			send(from.slice(0, split))
+			assert.equal(send(from.slice(split) + ", " + to).join(""), to + ", " + to)
+		}
+	}
+})
+
+test("HWMR corrects church phrases without changing the verb 教会 or unrelated spiritual terms", () => {
+	const zh = captions("zh", hwmrGlossary)
+	zh("他教会我们在地方教")
+	assert.deepEqual(zh("会过教会生活，认识三位一体的神和神的经济。"), [
+		"他教会我们在地方召会过召会生活，认识三一神和神的经纶。",
+	])
+	assert.equal(zh("圣灵、那灵、生命之灵与复兴。").at(-1), "圣灵、那灵、生命之灵与复兴。")
+	const en = captions("en", hwmrGlossary)
+	en("The life giving sp")
+	assert.deepEqual(en("irit and the body of christ."), ["The life-giving Spirit and the Body of Christ."])
+})
 
 test("a partial match can change as new letters arrive, without replacing the result again", () => {
 	const send = captions("en")
