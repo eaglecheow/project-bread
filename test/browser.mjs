@@ -414,12 +414,18 @@ test("a host pastes corrections for one code and listeners see only their Realti
 	await zh.fill("圣林 = 圣灵")
 	assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
 	await button(page, "Generate code").click()
+	await page.getByText("3 glossary pairs saved", { exact: true }).waitFor()
+	await page.getByLabel("Interface language").selectOption("zh-Hans")
+	await page.getByText("已保存 3 组术语", { exact: true }).waitFor()
+	await page.getByLabel("界面语言").selectOption("en")
 	await button(page, "Copy code").click()
 	const code = await page.evaluate(() => navigator.clipboard.readText())
 	assert.equal(await en.inputValue(), "")
 	await button(page, "Generate another code").click()
+	await page.getByText("3 glossary pairs saved", { exact: true }).waitFor({ state: "hidden" })
 	await button(page, "Copy code").click()
 	const plain = await page.evaluate(() => navigator.clipboard.readText())
+	assert.notEqual(plain, code)
 	await editor.click()
 	await en.fill("private draft")
 	await button(page, "Sign out").click()
@@ -441,4 +447,36 @@ test("a host pastes corrections for one code and listeners see only their Realti
 		assert.equal(await page.locator("#captions b").count(), 0)
 		await button(page, "Leave meeting").click()
 	}
+})
+
+test("a host keeps the draft when the server does not confirm the glossary", async t => {
+	const url = await serve(t)
+	const page = await open(await launchBrowser(t), url, 320)
+	await button(page, "Admin login").click()
+	await page.getByLabel("Admin password").fill("test-admin")
+	await button(page, "Sign in").click()
+	await page.getByText("Realtime Translate glossary (optional)").click()
+	const draft = "holy sprite = Holy Spirit"
+	const en = page.getByLabel("English captions", { exact: true })
+	await en.fill(draft)
+
+	for (const [code, glossaryCount] of [["ABC234", undefined], ["JKL246", 2]]) {
+		await page.route("**/api/admin/codes", route => route.fulfill({
+			headers: { "Access-Control-Allow-Origin": new URL(url).origin },
+			json: { code, expiresAt: Date.now() + 10_000, glossaryCount },
+		}), { times: 1 })
+		await button(page, "Generate code").click()
+		await page.getByText(/couldn’t confirm the glossary/).waitFor()
+		assert.equal(await page.getByText(code, { exact: true }).count(), 0)
+		assert.equal(await button(page, "Copy code").isVisible(), false)
+		assert.equal(await en.inputValue(), draft)
+	}
+	await page.getByLabel("Interface language").selectOption("zh-Hans")
+	await page.getByText(/无法确认术语表/).waitFor()
+	await page.getByLabel("界面语言").selectOption("en")
+	await button(page, "Generate code").click()
+	await page.getByText("1 glossary pair saved", { exact: true }).waitFor()
+	assert.equal(await en.inputValue(), "")
+	await button(page, "Sign out").click()
+	assert.equal(await page.getByText("1 glossary pair saved", { exact: true }).count(), 0)
 })

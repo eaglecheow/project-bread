@@ -105,12 +105,14 @@ test("a glossary belongs to one code across reloads and expires with that code",
 		{ lang: "zh", from: "圣林", to: "圣灵" },
 	]
 	const first = await post("admin/codes", { token, body: { glossary } })
-	assert.deepEqual(Object.keys(first).sort(), ["code", "expiresAt"])
+	assert.deepEqual(Object.keys(first).sort(), ["code", "expiresAt", "glossaryCount"])
+	assert.equal(first.glossaryCount, glossary.length)
 	const listener = await join(first.code)
 	assert.deepEqual(listener.glossary, glossary)
 	await post("admin/codes", { token: listener.token, body: { glossary }, status: 401 })
 	await advanceTo(start + hour)
 	const second = await issue(token)
+	assert.deepEqual(Object.keys(second).sort(), ["code", "expiresAt"])
 	await post("admin/logout", { token })
 	assert.equal((await join(second.code)).glossary, undefined)
 	assert.deepEqual((await join(first.code.toLowerCase())).glossary, glossary)
@@ -135,7 +137,8 @@ test("invalid glossaries never issue a code", async t => {
 	await post("admin/codes", { token, body: "{", status: 400 })
 	await post("admin/codes", { token, body: "X".repeat(33_000), status: 413 })
 	await post("admin/codes", { token, body: "{}", headers: { "Content-Type": "text/plain" }, status: 415 })
-	await post("admin/codes", { token, body: { glossary: [] } })
+	const plain = await post("admin/codes", { token, body: { glossary: [] } })
+	assert.deepEqual(Object.keys(plain).sort(), ["code", "expiresAt"])
 })
 
 test("members and admins have separate permissions and sign out only revokes this admin", async t => {

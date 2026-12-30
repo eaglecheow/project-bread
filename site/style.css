@@ -383,7 +383,7 @@ p { margin: 0; }
 	overflow-wrap: anywhere;
 }
 
-#code-expiry { font-size: 14px; }
+#code-expiry, #glossary-saved { font-size: 14px; }
 
 .meeting {
 	display: flex;

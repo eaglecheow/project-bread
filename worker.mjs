@@ -91,13 +91,14 @@ export class Meeting extends DurableObject {
 		const limited = this.#throttle(["codes", 12, hour])
 		if (limited) return limited
 		const expiresAt = now + 3 * hour
+		const glossaryCount = glossary?.length ?? 0
 		for (;;) {
 			const bytes = crypto.getRandomValues(new Uint8Array(6))
 			const code = Array.from(bytes, byte => alphabet[byte & 31]).join("")
 			const id = "code:" + (await digest(code)).toHex()
 			const issued = this.sql.exec("INSERT OR IGNORE INTO access (id, expiresAt, glossary) VALUES (?, ?, ?)",
-				id, expiresAt, glossary?.length ? JSON.stringify(glossary) : null)
-			if (issued.rowsWritten) return { code, expiresAt }
+				id, expiresAt, glossaryCount ? JSON.stringify(glossary) : null)
+			if (issued.rowsWritten) return glossaryCount ? { code, expiresAt, glossaryCount } : { code, expiresAt }
 		}
 	}
 }

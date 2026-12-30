@@ -139,13 +139,23 @@ document.addEventListener("selectionchange", () => {
 accessCode.addEventListener("focus", renderCodeInput)
 password.addEventListener("input", () => setFieldError(authentication.login))
 
-function renderCodeExpiry() {
-	if (!session?.code) return
+function renderCodeResult() {
+	const code = session?.code
+	byId("code-result").hidden = !code
+	byId("created-code").textContent = code?.code ?? ""
+	const expiry = byId("code-expiry")
+	const saved = byId("glossary-saved")
+	if (!code) {
+		expiry.textContent = ""
+		saved.textContent = ""
+		return
+	}
 	const time = new Intl.DateTimeFormat(document.documentElement.lang, {
 		dateStyle: "medium",
 		timeStyle: "short",
-	}).format(session.code.expiresAt)
-	byId("code-expiry").textContent = dictionary.expiry(time)
+	}).format(code.expiresAt)
+	expiry.textContent = dictionary.expiry(time)
+	saved.textContent = code.glossaryCount ? dictionary.glossarySaved(code.glossaryCount) : ""
 }
 
 interfaceSelect.addEventListener("change", () => {
@@ -158,7 +168,7 @@ interfaceSelect.addEventListener("change", () => {
 	for (const node of document.querySelectorAll("[data-label]")) {
 		node.setAttribute("aria-label", dictionary[node.dataset.label])
 	}
-	renderCodeExpiry()
+	renderCodeResult()
 })
 
 class ApiError extends Error {
@@ -247,9 +257,7 @@ function closeSession(view = "join", error = "", focus = true) {
 	updateMode()
 	captionLanguage.value = interfaceSelect.value
 	clearGlossary()
-	byId("code-result").hidden = true
-	byId("created-code").textContent = ""
-	byId("code-expiry").textContent = ""
+	renderCodeResult()
 	byId("create-code").disabled = false
 	showView(view, focus)
 	if (error) setCopy(authentication[view].error, error)
@@ -375,12 +383,16 @@ byId("create-code").addEventListener("click", async () => {
 		if (typeof result?.code !== "string" || !/^[A-Za-z0-9]{6}$/.test(result.code) || !Number.isFinite(result.expiresAt)) {
 			throw new ApiError(502)
 		}
-		current.code = result
+		if (entries.length && result.glossaryCount !== entries.length) {
+			current.code = null
+			renderCodeResult()
+			setCopy(errorText, "glossaryUnconfirmed")
+			return
+		}
+		current.code = { code: result.code, expiresAt: result.expiresAt, glossaryCount: entries.length }
 		clearGlossary()
-		byId("created-code").textContent = result.code
-		renderCodeExpiry()
 		setCopy(byId("copy-code").querySelector("span"), "copyCode")
-		byId("code-result").hidden = false
+		renderCodeResult()
 	} catch (error) {
 		if (!checkSession(current)) return
 		if (error.status === 401) closeSession("login", "adminExpired")
