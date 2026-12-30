@@ -6,7 +6,10 @@
 		"node": ">=22.19.0"
 	},
 	"scripts": {
-		"test": "node --test test/*.test.mjs"
+		"dev": "wrangler dev --local --assets ./site --ip 127.0.0.1 --port 8787 --var APP_ORIGIN:http://127.0.0.1:8787",
+		"build": "node scripts/pages.mjs",
+		"test": "node --test test/*.test.mjs",
+		"test:browser": "node --test test/browser.mjs"
 	},
 	"devDependencies": {
 		"miniflare": "5.20261217.1",
