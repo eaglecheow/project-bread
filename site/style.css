@@ -358,6 +358,7 @@ p { margin: 0; }
 
 #glossary summary { cursor: pointer; font-weight: 600; }
 #glossary p:not(.error) { margin-top: 10px; color: var(--muted); font-size: 14px; }
+#add-hwmr { margin-top: 12px; max-width: 100%; white-space: normal; }
 #glossary label { margin-top: 12px; }
 #glossary textarea { display: block; resize: vertical; }
 #glossary textarea[aria-invalid] { border-color: var(--error); }

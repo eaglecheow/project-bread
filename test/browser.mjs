@@ -9,6 +9,7 @@ import { test } from "node:test"
 import { Response as Upgrade, WebSocketPair } from "miniflare"
 import { chromium } from "playwright"
 import { buildPages } from "../scripts/pages.mjs"
+import { hwmrGlossary } from "../site/hwmr.mjs"
 import { startWorker } from "./worker.mjs"
 
 const types = {
@@ -479,4 +480,89 @@ test("a host keeps the draft when the server does not confirm the glossary", asy
 	assert.equal(await en.inputValue(), "")
 	await button(page, "Sign out").click()
 	assert.equal(await page.getByText("1 glossary pair saved", { exact: true }).count(), 0)
+})
+
+test("a host adds and edits HWMR terms without replacing their glossary draft", async t => {
+	const url = await serve(t)
+	const page = await open(await launchBrowser(t), url, 320)
+	await page.setViewportSize({ width: 320, height: 568 })
+	await button(page, "Admin login").click()
+	await page.getByLabel("Admin password").fill("test-admin")
+	await button(page, "Sign in").click()
+	const add = button(page, "Add HWMR terms")
+	await page.getByText("Meeting access", { exact: true }).waitFor()
+	assert.equal(await add.isVisible(), false)
+	await page.getByText("Realtime Translate glossary (optional)").click()
+	const en = page.getByLabel("English captions", { exact: true })
+	const zh = page.getByLabel("Chinese captions", { exact: true })
+	assert.equal(await en.inputValue(), "")
+	assert.equal(await zh.inputValue(), "")
+
+	await en.fill("incomplete pair")
+	await add.click()
+	await page.getByText(/between the phrases/).waitFor()
+	assert.equal(await en.inputValue(), "incomplete pair")
+	assert.equal(await zh.inputValue(), "")
+
+	const oversized = Array.from({ length: 51 - hwmrGlossary.length }, (_, index) =>
+		"phrase " + index + " = term " + index).join("\n")
+	await en.fill(oversized)
+	await page.getByLabel("Interface language").selectOption("zh-Hans")
+	await button(page, "加入晨兴圣言术语").click()
+	await page.getByText(/加入晨兴圣言术语后会超过 50 组/).waitFor()
+	assert.equal(await page.getByLabel("英文字幕", { exact: true }).inputValue(), oversized)
+	assert.equal(await page.getByLabel("中文字幕", { exact: true }).inputValue(), "")
+	await page.getByLabel("界面语言").selectOption("en")
+
+	const draftEn = "  BODY OF CHRIST   =>   Christ’s Body  \n\nkept = Host term \n"
+	const draftZh = "圣林 → 圣灵\nBODY OF CHRIST = 基督的身体"
+	await en.fill(draftEn)
+	await zh.fill(draftZh)
+	await add.click()
+	const withTermsEn = await en.inputValue()
+	const withTermsZh = await zh.inputValue()
+	assert.ok(withTermsEn.startsWith(draftEn))
+	assert.ok(withTermsZh.startsWith(draftZh + "\n"))
+	assert.ok(!withTermsEn.includes("body of christ = Body of Christ"))
+	assert.ok(withTermsZh.includes("教会生活 = 召会生活"))
+	assert.match(withTermsEn, /^triune god = Triune God$/m)
+
+	const edited = withTermsEn.replace("triune god = Triune God", "triune god => The Triune God")
+	await en.fill(edited)
+	await add.click()
+	assert.equal(await en.inputValue(), edited)
+	assert.equal(await zh.inputValue(), withTermsZh)
+	assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+
+	const save = Promise.withResolvers()
+	await page.route("**/api/admin/codes", async route => {
+		await save.promise
+		await route.continue()
+	}, { times: 1 })
+	const saving = page.waitForRequest("**/api/admin/codes")
+	try {
+		await button(page, "Generate code").click()
+		await saving
+		assert.equal(await add.isEnabled(), false)
+		assert.equal(await en.isEnabled(), false)
+		assert.equal(await zh.isEnabled(), false)
+	} finally {
+		save.resolve()
+	}
+	await page.getByText(`${hwmrGlossary.length + 3} glossary pairs saved`, { exact: true }).waitFor()
+	await button(page, "Copy code").click()
+	const code = await page.evaluate(() => navigator.clipboard.readText())
+	await button(page, "Sign out").click()
+	await accessCode(page).fill(code)
+	const joining = page.waitForResponse("**/api/join")
+	await button(page, "Join meeting").click()
+	const { glossary } = await (await joining).json()
+	for (const entry of [
+		{ lang: "en", from: "BODY OF CHRIST", to: "Christ’s Body" },
+		{ lang: "en", from: "triune god", to: "The Triune God" },
+		{ lang: "zh", from: "圣林", to: "圣灵" },
+		{ lang: "zh", from: "BODY OF CHRIST", to: "基督的身体" },
+	]) {
+		assert.deepEqual(glossary.find(pair => pair.lang === entry.lang && pair.from === entry.from), entry)
+	}
 })

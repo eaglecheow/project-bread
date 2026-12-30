@@ -1,5 +1,6 @@
 import { startMicrophone } from "./microphone.mjs"
-import { glossaryProblem, realtimeCorrections } from "./glossary.mjs"
+import { glossaryKey, glossaryProblem, maxGlossaryPairs, realtimeCorrections } from "./glossary.mjs"
+import { hwmrGlossary } from "./hwmr.mjs"
 import { strings } from "./strings.mjs"
 
 const byId = (id) => document.getElementById(id)
@@ -17,6 +18,7 @@ const accessCode = byId("access-code")
 const password = byId("admin-password")
 const glossary = byId("glossary")
 const glossaryFields = [...glossary.querySelectorAll("textarea")]
+const addHwmr = byId("add-hwmr")
 const slots = [...document.querySelectorAll(".code-slots span")]
 const captionScroll = byId("caption-scroll")
 const captionLog = byId("captions")
@@ -332,13 +334,16 @@ function clearGlossaryError() {
 
 glossary.addEventListener("input", clearGlossaryError)
 
+function setGlossaryBusy(busy) {
+	addHwmr.disabled = busy
+	for (const field of glossaryFields) field.disabled = busy
+}
+
 function clearGlossary() {
 	clearGlossaryError()
 	glossary.open = false
-	for (const field of glossaryFields) {
-		field.value = ""
-		field.disabled = false
-	}
+	for (const field of glossaryFields) field.value = ""
+	setGlossaryBusy(false)
 }
 
 function readGlossary() {
@@ -348,13 +353,16 @@ function readGlossary() {
 		for (const match of field.value.matchAll(/[^\n]+/g)) {
 			const line = match[0]
 			if (!line.trim()) continue
-			const parts = line.split(/[=＝\t]/)
+			const parts = line.split(/=>|[=＝→\t]/)
 			entries.push({ lang: field.lang, from: parts[0].trim(), to: parts.length === 2 ? parts[1].trim() : "" })
 			rows.push({ field, start: match.index, end: match.index + line.length })
 		}
 	}
 	const problem = glossaryProblem(entries)
-	if (!problem) return entries
+	if (!problem) {
+		clearGlossaryError()
+		return entries
+	}
 	glossary.open = true
 	setCopy(byId("glossary-error"), problem.error)
 	const { field, start, end } = rows[problem.index ?? rows.length - 1]
@@ -363,12 +371,29 @@ function readGlossary() {
 	field.setSelectionRange(start, end)
 }
 
+addHwmr.addEventListener("click", () => {
+	const entries = readGlossary()
+	if (!entries) return
+	const sources = new Set(entries.map(glossaryKey))
+	const missing = hwmrGlossary.filter(entry => !sources.has(glossaryKey(entry)))
+	if (entries.length + missing.length > maxGlossaryPairs) {
+		setCopy(byId("glossary-error"), "glossaryHwmrLimit")
+		return
+	}
+	for (const field of glossaryFields) {
+		const lines = missing.filter(entry => entry.lang === field.lang).map(({ from, to }) => from + " = " + to)
+		if (!lines.length) continue
+		const separator = field.value && !field.value.endsWith("\n") ? "\n" : ""
+		field.value += separator + lines.join("\n")
+	}
+})
+
 byId("create-code").addEventListener("click", async () => {
 	const current = session
 	if (!checkSession(current)) return
 	const entries = readGlossary()
 	if (!entries) return
-	for (const field of glossaryFields) field.disabled = true
+	setGlossaryBusy(true)
 	const button = byId("create-code")
 	const errorText = byId("admin-error")
 	button.disabled = true
@@ -399,7 +424,7 @@ byId("create-code").addEventListener("click", async () => {
 		else setCopy(errorText, requestError(error))
 	} finally {
 		if (session === current) {
-			for (const field of glossaryFields) field.disabled = false
+			setGlossaryBusy(false)
 			button.disabled = false
 			setCopy(button, current.code ? "createAnother" : "createCode")
 		}
