@@ -2,8 +2,10 @@ import assert from "node:assert/strict"
 import { setImmediate } from "node:timers/promises"
 import { test } from "node:test"
 import { liveTranslation } from "../server/live.mjs"
+import { liveHints } from "../server/hwmr.mjs"
+import { hwmrGlossary } from "../site/hwmr.mjs"
 
-function stream(t, lang, response) {
+function stream(t, lang, response, hwmr) {
 	t.mock.timers.enable({ apis: ["Date", "setTimeout"] })
 	const calls = []
 	const requests = []
@@ -21,7 +23,7 @@ function stream(t, lang, response) {
 	const receive = liveTranslation(lang, "test", controller.signal, message => messages.push(message), error => {
 		messages.push(error ?? "done")
 		controller.abort()
-	})
+	}, { hwmr, hints: liveHints(hwmr) })
 	return {
 		calls, messages, requests,
 		delta: (delta, item_id) => receive({ type: "input_audio_transcription.delta", delta, item_id }, false),
@@ -139,6 +141,34 @@ test("Trimming Chinese context preserves an earlier phrase", async t => {
 		{ type: "delta", text: "再洗一洗" },
 	])
 })
+
+for (const [lang, expected] of [
+	["zh-Hans", "召会生活，三一神和基督身体的实际。干杯！"],
+	["zh-Hant", "召會生活，三一神和基督身體的實際。乾杯！"],
+]) {
+	test(`direct ${lang} corrects split HWMR terms without losing text or OpenCC context`, async t => {
+		const { delta, calls, advance, messages, stop } = stream(t, lang, undefined, hwmrGlossary)
+		const parts = ["教會", "生", "活，三位一", "体的上", "帝", "和基督的身体", "的實際。干", "杯"]
+		for (const part of parts) {
+			delta(part)
+			await advance(450)
+		}
+		stop(parts.join("") + "！")
+		await advance(0)
+		assert.deepEqual(calls, [])
+		assert.equal(messages.pop(), "done")
+		let displayed = ""
+		for (const { type, text, correction } of messages) {
+			assert.equal(type, "delta")
+			if (correction) {
+				assert.ok(displayed.endsWith(correction.from))
+				displayed = displayed.slice(0, -correction.from.length) + correction.to
+			}
+			displayed += text
+		}
+		assert.equal(displayed, expected)
+	})
+}
 
 test("Mixed language translation ends direct Chinese phrase context", async t => {
 	const { delta, calls, advance, messages } = stream(t, "zh-Hant", "皇")
@@ -301,4 +331,41 @@ test("a short English introduction waits for the addressee before a language swi
 	stop("Welcome back, colleagues, 我们开始。")
 	await advance(0)
 	assert.deepEqual(calls, ["Welcome back, colleagues,", "我们开始。"])
+})
+
+for (const [lang, output] of [["en", "en"], ["zh", "zh-Hans"]]) {
+	test(`Live applies every saved ${lang} preset correction to translated captions`, async t => {
+		const entries = hwmrGlossary.filter(entry => entry.lang === lang)
+		const raw = entries.map(entry => entry.from).join(", ")
+		const expected = entries.map(entry => entry.to).join(", ")
+		const { stop, advance, messages } = stream(t, output, raw, hwmrGlossary)
+		stop("A meeting.")
+		await advance(0)
+		assert.deepEqual(messages, [{ type: "caption", text: expected }, "done"])
+	})
+}
+
+test("Live keeps the next HWMR phrase together across a translation pause", async t => {
+	const { delta, stop, advance, calls, requests } = stream(t, "zh-Hans", "译文。", hwmrGlossary)
+	const first = "We enjoy Christ in the church life;"
+	const next = "we are members of the Body of Christ."
+	delta(first + " we are members of")
+	await advance(800)
+	assert.deepEqual(calls, [first])
+	stop(first + " " + next)
+	await advance(0)
+	assert.deepEqual(calls, [first, next])
+	assert.match(requests[1].messages[0].content, /members of the Body = 身体的肢体/)
+})
+
+test("Traditional speech matches saved Simplified HWMR hints without changing the transcript", async t => {
+	const { stop, advance, calls, requests } = stream(t, "en", "Church life.", hwmrGlossary)
+	const speech = "我們過召會生活，認識神的經綸。"
+	stop(speech)
+	await advance(0)
+	assert.deepEqual(calls, [speech])
+	const prompt = requests[0].messages[0].content
+	assert.match(prompt, /church life = 召会生活/)
+	assert.match(prompt, /God’s economy = 神的经纶/)
+	assert.match(prompt, /economy of God = 神的经纶/)
 })

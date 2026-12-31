@@ -1,3 +1,5 @@
+import { hwmrContext } from "./hwmr.mjs"
+
 const OPENAI_URL = "https://api.openai.com/v1"
 const SAMPLE_RATE = 16_000
 const SAMPLE_SIZE = 2
@@ -76,6 +78,10 @@ function translationPrompt(lang, terms) {
 	return [
 		`Translate the entire spoken transcript into ${language} only, for a live meeting caption.`,
 		`The speaker may switch between English and Mandarin within one sentence. Render every clause in ${language}. Keep speech already in that language.`,
+		...(terms ? [
+			hwmrContext,
+			"Use the terminology of the Recovery Version Bible when it fits. Do not add ideas the speaker did not express.",
+		] : []),
 		...(terms?.length ? [
 			"Prefer these English and Simplified Chinese equivalents only when the meaning fits.",
 			`Choose among alternatives by context. Render every term in ${language} only.\n${terms.join("\n")}\n`,
