@@ -1,4 +1,4 @@
-const bilingualPairs = [
+export const bilingualPairs = [
 	["believers", "信徒"],
 	["Body of Christ", "基督的身体"],
 	["building up", "建造"],

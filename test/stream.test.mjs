@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { once } from "node:events"
 import { Miniflare, Response as Upgrade, WebSocketPair } from "miniflare"
+import { hwmrGlossary } from "../site/hwmr.mjs"
 import { workerOptions } from "./worker.mjs"
 
 const origin = "https://eaglecheow.github.io"
@@ -44,8 +45,11 @@ async function service(t, respond, bindings = {}) {
 		return response.json()
 	}
 	const admin = await post("admin/login", { password: "admin" })
-	const { code } = await post("admin/codes", {}, admin.token)
-	const { token, expiresAt } = await post("join", { code })
+	async function join(glossary) {
+		const { code } = await post("admin/codes", { glossary }, admin.token)
+		return post("join", { code })
+	}
+	const { token, expiresAt } = await join()
 
 	const upgrade = (source = origin, path = "stream") => worker.dispatchFetch(api + path, {
 		headers: { Origin: source, Upgrade: "websocket" },
@@ -65,7 +69,7 @@ async function service(t, respond, bindings = {}) {
 		const read = async () => (await messages.read()).value
 		return { socket, read }
 	}
-	return { open, calls, upgrade, admin, expiresAt, advanceTo: now => worker.setOptions(options(now)) }
+	return { open, join, calls, upgrade, admin, expiresAt, advanceTo: now => worker.setOptions(options(now)) }
 }
 
 const options = { timeout: 10_000 }
@@ -87,7 +91,7 @@ test("only a member on the allowed origin can start a supported stream", options
 })
 
 test("Realtime Translate forwards exact PCM, returns only text and drains through session.closed", options, async t => {
-	const { open, calls } = await service(t, ({ type }, send) => {
+	const { open, join, calls } = await service(t, ({ type }, send) => {
 		if (type === "session.input_audio_buffer.append") {
 			send({ type: "session.output_audio.delta", delta: "private" })
 			send({ type: "session.output_transcript.delta", delta: "你" })
@@ -97,7 +101,8 @@ test("Realtime Translate forwards exact PCM, returns only text and drains throug
 			send({ type: "session.closed" })
 		}
 	})
-	const { socket, read } = await open()
+	const { token } = await join(hwmrGlossary)
+	const { socket, read } = await open({ token })
 	assert.deepEqual(await read(), { type: "ready" })
 	socket.send(frame)
 	assert.deepEqual(await read(), { type: "delta", text: "你" })
@@ -141,6 +146,8 @@ test("live transcription translates phrases before Stop and only the remaining w
 	assert.equal(input.transcription.model, "gpt-live-transcribe")
 	assert.deepEqual(input.transcription.languages, ["en", "zh"])
 	assert.equal(input.turn_detection, null)
+	assert.equal(input.transcription.keywords, undefined)
+	assert.doesNotMatch(input.transcription.prompt, /church|Morning Revival/)
 	assert.equal(first.body.messages[1].content, "Good morning大家好。")
 	assert.equal(final.body.messages[1].content, "九点见。")
 	assert.equal(calls.length, 3)
@@ -152,6 +159,82 @@ test("live transcription translates phrases before Stop and only the remaining w
 		assert.equal(body.temperature, undefined)
 		assert.equal(body.store, false)
 		assert.match(body.messages[0].content, /Traditional Chinese/)
+	}
+})
+
+test("live uses the full preset for recognition and only matching pairs for each translation", options, async t => {
+	const phrase = "GOD'S economy and the LIFE GIVING SPIRIT. 我们读新约。"
+	const suffix = " Lord’s supper. Unchurched."
+	const { open, join, calls } = await service(t, ({ type }, send) => {
+		const base = "conversation.item.input_audio_transcription."
+		if (type === "input_audio_buffer.append") send({ type: base + "delta", item_id: "1", delta: phrase })
+		if (type === "input_audio_buffer.commit") send({ type: base + "completed", item_id: "1", transcript: phrase + suffix })
+	})
+	const { token } = await join(hwmrGlossary)
+	const { socket, read } = await open({ mode: "live", lang: "zh-Hant", token })
+	assert.equal((await read()).type, "ready")
+	socket.send(frame)
+	assert.equal((await read()).type, "caption")
+	socket.send("stop")
+	assert.equal((await read()).type, "caption")
+	assert.equal((await read()).type, "done")
+	const [live, first, last] = calls
+	const { transcription } = live.messages[0].session.audio.input
+	assert.deepEqual(transcription.languages, ["en", "zh"])
+	assert.match(transcription.prompt, /church/)
+	const terms = hwmrGlossary.filter(entry => entry.lang === "en-zh").flatMap(({ from, to }) => [from, to])
+	assert.deepEqual(transcription.keywords, [...new Set(terms)])
+	const [system, user] = first.body.messages
+	assert.equal(user.content, phrase)
+	assert.match(system.content, /God’s economy = 神的经纶/)
+	assert.match(system.content, /life-giving Spirit = 赐生命的灵/)
+	assert.match(system.content, /New Testament = 新约/)
+	assert.match(system.content, /new covenant = 新约/)
+	assert.match(system.content, /alternatives by context/)
+	assert.match(system.content, /Use Traditional Chinese characters throughout/)
+	assert.doesNotMatch(system.content, /主的晚餐|召会/)
+	assert.equal(last.body.messages[1].content, suffix.trim())
+	assert.match(last.body.messages[0].content, /Lord’s supper = 主的晚餐/)
+	assert.doesNotMatch(last.body.messages[0].content, /召会|新约|神的经纶/)
+})
+
+test("only saved, unedited HWMR pairs can reach Live through a meeting token", options, async t => {
+	const transcript = "Triune God, church life and the firstborn Son of God."
+	const { open, join, calls } = await service(t, ({ type }, send) => {
+		if (type === "input_audio_buffer.commit") {
+			send({ type: "conversation.item.input_audio_transcription.completed", item_id: "1", transcript })
+		}
+	})
+	const custom = [
+		{ lang: "en-zh", from: "Triune God", to: "私人用词" },
+		{ lang: "en-zh", from: "CHURCH LIFE", to: "召会生活" },
+		{ lang: "en", from: "church life", to: "private correction" },
+		{ lang: "zh", from: "教会生活", to: "召会生活" },
+	]
+	const selected = await join([...custom, { lang: "en-zh", from: "firstborn Son of God", to: "神的长子" }])
+	const other = await join(custom)
+	for (const token of [selected.token, other.token]) {
+		const { socket, read } = await open({ mode: "live", lang: "ms", token, prompt: "private prompt", keywords: ["三一神"] })
+		assert.equal((await read()).type, "ready")
+		socket.send(frame)
+		socket.send("stop")
+		assert.equal((await read()).type, "caption")
+		assert.equal((await read()).type, "done")
+		const [live, translation] = calls.slice(-2)
+		const { transcription } = live.messages[0].session.audio.input
+		const [system, user] = translation.body.messages
+		assert.equal(user.content, transcript)
+		assert.match(system.content, /Malay \(Bahasa Melayu\)/)
+		assert.match(system.content, /Leave no Chinese characters/)
+		assert.doesNotMatch(JSON.stringify([transcription, system]), /private|私人|三一神|召会|教会|神长子/)
+		if (token === selected.token) {
+			assert.deepEqual(transcription.keywords, ["firstborn Son of God", "神的长子"])
+			assert.match(system.content, /firstborn Son of God = 神的长子/)
+		} else {
+			assert.equal(transcription.keywords, undefined)
+			assert.doesNotMatch(transcription.prompt, /church/)
+			assert.doesNotMatch(system.content, /神的长子/)
+		}
 	}
 })
 

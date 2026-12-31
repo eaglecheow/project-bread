@@ -2,9 +2,11 @@
 
 Use these translations to check sermon vocabulary. The tables cite PDF pages, counting the cover as page 1. The wording can vary with the sentence. For example, the books use both 基督的身体 on its own and 基督身体 in 基督身体的实际.
 
-In Bread, choose **Add HWMR terms** in the [Realtime Translate glossary](../README.md#correct-church-terms-in-realtime-translate). The [preset](../site/hwmr.mjs) contains 203 bilingual pairs, 22 English corrections, and 27 Chinese corrections. Each bilingual pair counts once toward the 300-pair limit.
+In Bread, choose **Add HWMR terms** in the [meeting glossary](../README.md#use-the-meeting-glossary). The [preset](../site/hwmr.mjs) contains 203 bilingual pairs, 22 English corrections, and 27 Chinese corrections. Each bilingual pair counts once toward the 300-pair limit.
 
-**Bilingual terms** uses `English = 简体中文`. When a caption contains a term in the other language, Bread can supply its equivalent. For example, `church life = 召会生活` works in either direction. Some phrases have more than one equivalent. Both 神长子 and 神的长子 appear for “firstborn Son of God”. Bread keeps the English phrase in Chinese captions when both alternatives are present. To choose one, remove the other line or enter a correction in **Chinese captions**.
+**Live + translate** sends OpenAI the saved bilingual pairs that exactly match the preset to guide recognition and translation. Custom entries and caption corrections apply only to Realtime Translate.
+
+In **Realtime Translate**, **Bilingual terms** uses `English = 简体中文`. When a caption contains a term in the other language, Bread can supply its equivalent. For example, `church life = 召会生活` works in either direction. Some phrases have more than one equivalent. Both 神长子 and 神的长子 appear for “firstborn Son of God”. Bread keeps the English phrase in Chinese captions when both alternatives are present. To choose one, remove the other line or enter a correction in **Chinese captions**.
 
 **English captions** and **Chinese captions** use `caption text = preferred wording`. For example, `教会生活 = 召会生活` keeps the verb in `教会我们` intact. The captions on the left are suggested variants. Check them against a live sample before a meeting.
 
