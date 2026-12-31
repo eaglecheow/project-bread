@@ -1,5 +1,6 @@
 import { Converter } from "opencc-js"
 import { translate } from "./caption.mjs"
+import { liveCorrections } from "./hwmr.mjs"
 
 const chinese = {
 	"zh-Hans": Converter({ from: "tw", to: "cn" }),
@@ -42,8 +43,9 @@ function untranslatedSuffix(transcript, sent) {
 	return index === prefix.length ? "" : null
 }
 
-export function liveTranslation(lang, key, signal, send, finish, hints) {
+export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr } = {}) {
 	const convert = chinese[lang]
+	const correct = liveCorrections(hwmr, lang, convert)
 	let pending = ""
 	let first = 0
 	let updated = 0
@@ -74,16 +76,17 @@ export function liveTranslation(lang, key, signal, send, finish, hints) {
 		for (const [index, point] of withoutNewText.entries()) {
 			if (converted[index] === point) converted[index] = shownTail[index]
 		}
+		const corrected = correct(converted.join(""))
+		const shown = [...corrected.text]
 		const prefixLength = shownTail.length
-		const message = { type: "delta", text: converted.slice(prefixLength).join("") }
-		const changedAt = shownTail.findIndex((point, index) => point !== converted[index])
+		const message = { type: "delta", text: shown.slice(prefixLength).join("") }
+		const changedAt = shownTail.findIndex((point, index) => point !== shown[index])
 		if (changedAt !== -1) message.correction = {
 			from: shownTail.slice(changedAt).join(""),
-			to: converted.slice(changedAt, prefixLength).join(""),
+			to: shown.slice(changedAt, prefixLength).join(""),
 		}
-		const tail = [...source.split(/\P{Script=Han}+/u).at(-1)].slice(-chineseContextLength)
-		rawTail = tail.join("")
-		shownTail = tail.length ? converted.slice(-tail.length) : []
+		shownTail = [...corrected.unmatchedTail.split(/\P{Script=Han}+/u).at(-1)].slice(-chineseContextLength)
+		rawTail = shownTail.length ? [...source].slice(-shownTail.length).join("") : ""
 		return message
 	}
 
@@ -96,7 +99,8 @@ export function liveTranslation(lang, key, signal, send, finish, hints) {
 			if (complete) finish()
 			return
 		}
-		const boundary = lang === "en" && !complete ? englishBoundary(pending) : 0
+		const useClauses = lang === "en" || (convert && hints && !direct && !/\p{Script=Han}/u.test(pending))
+		const boundary = useClauses && !complete ? englishBoundary(pending) : 0
 		const partial = lang === "en" && (/\p{N}\.$/u.test(pending) || abbreviation.test(pending))
 		const sentence = !partial && /[.!?。！？]\s*$/.test(pending)
 		const firstClause = !started && boundary === pending.length
@@ -128,13 +132,15 @@ export function liveTranslation(lang, key, signal, send, finish, hints) {
 				const timeout = AbortSignal.any([signal, AbortSignal.timeout(12_000)])
 				const source = phrase.trim()
 				text = await translate(source, lang, key, {
-					signal: timeout, live: true, terms: hints?.forPhrase(source), previous,
+					signal: timeout, live: true, terms: hints?.forPhrase(chinese["zh-Hans"](source)), previous,
 				})
 				if (lang === "en") previous = text ? { phrase: source.slice(-240), text: text.slice(-320) } : undefined
 				translating = false
 			}
 			if (text && !signal.aborted) {
-				const message = direct ? directDelta(text) : { type: "caption", text: convert ? convert(text) : text }
+				const message = direct ? directDelta(text) : {
+					type: "caption", text: correct(convert ? convert(text) : text).text,
+				}
 				started = true
 				appendPunctuation = direct || !/[.!?。！？]["”’」』]*\s*$/u.test(message.text)
 				send(message)

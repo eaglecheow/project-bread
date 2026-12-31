@@ -10,14 +10,15 @@ const api = "https://worker.test/api/"
 const key = "fake-stream-key"
 const frame = new Uint8Array(9600).fill(47).buffer
 
-async function service(t, respond, bindings = {}) {
+async function service(t, respond, bindings = {}, translation) {
 	const calls = []
 	const outboundService = async request => {
 		const call = { url: request.url, auth: request.headers.get("Authorization"), messages: [] }
 		calls.push(call)
 		if (request.method === "POST") {
 			call.body = await request.json()
-			const content = call.body.response_format ? JSON.stringify({ text: "Translation" }) : "译文"
+			const text = translation ?? (call.body.response_format ? "Translation" : "译文")
+			const content = call.body.response_format ? JSON.stringify({ text }) : text
 			return Response.json({ choices: [{ message: { content } }] })
 		}
 		const [client, socket] = Object.values(new WebSocketPair())
@@ -95,10 +96,10 @@ test("Realtime Translate forwards exact PCM, returns only text and drains throug
 	const { open, join, calls } = await service(t, ({ type }, send) => {
 		if (type === "session.input_audio_buffer.append") {
 			send({ type: "session.output_audio.delta", delta: "private" })
-			send({ type: "session.output_transcript.delta", delta: "你" })
+			send({ type: "session.output_transcript.delta", delta: "教会" })
 		}
 		if (type === "session.close") {
-			send({ type: "session.output_transcript.delta", delta: "好。" })
+			send({ type: "session.output_transcript.delta", delta: "生活。" })
 			send({ type: "session.closed" })
 		}
 	})
@@ -106,9 +107,9 @@ test("Realtime Translate forwards exact PCM, returns only text and drains throug
 	const { socket, read } = await open({ token })
 	assert.deepEqual(await read(), { type: "ready" })
 	socket.send(frame)
-	assert.deepEqual(await read(), { type: "delta", text: "你" })
+	assert.deepEqual(await read(), { type: "delta", text: "教会" })
 	socket.send("stop")
-	assert.deepEqual(await read(), { type: "delta", text: "好。" })
+	assert.deepEqual(await read(), { type: "delta", text: "生活。" })
 	assert.deepEqual(await read(), { type: "done" })
 	assert.equal(await read(), undefined)
 	assert.equal(calls.length, 1)
@@ -158,6 +159,7 @@ test("live transcription translates a mixed phrase, then converts the remaining 
 	assert.equal(first.body.temperature, undefined)
 	assert.equal(first.body.store, false)
 	assert.match(first.body.messages[0].content, /Traditional Chinese/)
+	assert.doesNotMatch(first.body.messages[0].content, /church|Morning Revival/)
 })
 
 test("live uses the full preset for recognition and only matching pairs for each translation", options, async t => {
@@ -184,6 +186,7 @@ test("live uses the full preset for recognition and only matching pairs for each
 	assert.deepEqual(transcription.keywords, [...new Set(terms)])
 	const [system, user] = first.body.messages
 	assert.equal(user.content, phrase)
+	assert.match(system.content, /Holy Word for Morning Revival in a church meeting/)
 	assert.match(system.content, /God’s economy = 神的经纶/)
 	assert.match(system.content, /life-giving Spirit = 赐生命的灵/)
 	assert.match(system.content, /New Testament = 新约/)
@@ -194,6 +197,64 @@ test("live uses the full preset for recognition and only matching pairs for each
 	assert.equal(last.body.messages[1].content, suffix.trim())
 	assert.match(last.body.messages[0].content, /Lord’s supper = 主的晚餐/)
 	assert.doesNotMatch(last.body.messages[0].content, /召会|新约|神的经纶/)
+})
+
+test("Live keeps church context but applies only saved preset corrections after English translation", options, async t => {
+	const raw = "LORD JESUS CHRIST, triune god, holy spirit, life giving spirit and lord jesuses."
+	const { open, join, calls } = await service(t, ({ type }, send) => {
+		const base = "conversation.item.input_audio_transcription."
+		if (type === "input_audio_buffer.append") send({ type: base + "delta", item_id: "1", delta: "Welcome." })
+		if (type === "input_audio_buffer.commit") {
+			send({ type: base + "completed", item_id: "1", transcript: "Welcome. Church life." })
+		}
+	}, {}, raw)
+	const { token } = await join([
+		{ lang: "en-zh", from: "church life", to: "召会生活" },
+		{ lang: "en", from: "lord jesus", to: "Lord Jesus" },
+		{ lang: "en", from: "lord jesus christ", to: "Lord Jesus Christ" },
+		{ lang: "en", from: "triune god", to: "private edit" },
+		{ lang: "en", from: "Holy Spirit", to: "Holy Spirit" },
+		{ lang: "en", from: "lord jesuses", to: "custom correction" },
+	])
+	const { socket, read } = await open({ mode: "live", lang: "en", token })
+	assert.equal((await read()).type, "ready")
+	socket.send(frame)
+	assert.deepEqual(await read(), {
+		type: "caption", text: "Lord Jesus Christ, triune god, holy spirit, life giving spirit and lord jesuses.",
+	})
+	socket.send("stop")
+	assert.equal((await read()).type, "caption")
+	assert.equal((await read()).type, "done")
+	const prompt = calls[1].body.messages[0].content
+	assert.match(prompt, /Holy Word for Morning Revival in a church meeting/)
+	assert.doesNotMatch(prompt, /church life|召会生活|equivalents/)
+	assert.equal(calls[2].body.messages[2].content, JSON.stringify({ text: raw }))
+	assert.doesNotMatch(JSON.stringify(calls), /private edit|custom correction|Lord Jesus Christ/)
+})
+
+test("Live applies a correction-only glossary to Chinese translations and leaves Malay unchanged", options, async t => {
+	const { open, join, calls } = await service(t, ({ type }, send) => {
+		if (type === "input_audio_buffer.commit") {
+			send({ type: "conversation.item.input_audio_transcription.completed", item_id: "1", transcript: "Welcome." })
+		}
+	}, {}, "教會生活和神的经济。")
+	const { token } = await join([
+		{ lang: "zh", from: "教会生活", to: "召会生活" },
+		{ lang: "zh", from: "神的经济", to: "私密" },
+	])
+	for (const [lang, text] of [
+		["zh-Hans", "召会生活和神的经济。"],
+		["zh-Hant", "召會生活和神的經濟。"],
+		["ms", "教會生活和神的经济。"],
+	]) {
+		const { socket, read } = await open({ mode: "live", lang, token })
+		assert.equal((await read()).type, "ready")
+		socket.send(frame)
+		socket.send("stop")
+		assert.deepEqual(await read(), { type: "caption", text })
+		assert.equal((await read()).type, "done")
+	}
+	assert.doesNotMatch(JSON.stringify(calls), /church|Morning Revival|keywords|召会|教会|私密/)
 })
 
 test("only saved, unedited HWMR pairs can reach Live through a meeting token", options, async t => {
@@ -231,7 +292,7 @@ test("only saved, unedited HWMR pairs can reach Live through a meeting token", o
 		} else {
 			assert.equal(transcription.keywords, undefined)
 			assert.doesNotMatch(transcription.prompt, /church/)
-			assert.doesNotMatch(system.content, /神的长子/)
+			assert.doesNotMatch(system.content, /神的长子|church|Morning Revival/)
 		}
 	}
 })

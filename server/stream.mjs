@@ -1,5 +1,5 @@
 import { LANGUAGES } from "./caption.mjs"
-import { liveHints } from "./hwmr.mjs"
+import { hwmrContext, liveHints } from "./hwmr.mjs"
 import { liveTranslation } from "./live.mjs"
 import { liveInput } from "./live-input.mjs"
 
@@ -19,7 +19,7 @@ const modes = {
 					model: "gpt-live-transcribe",
 					languages: ["en", "zh"],
 					prompt: "A bilingual meeting in English and Mandarin. Preserve language switches, names and numbers." +
-						(hints ? " The speakers may discuss Holy Word for Morning Revival in a church meeting." : ""),
+						(hints ? " " + hwmrContext : ""),
 					...(hints && { keywords: hints.keywords }),
 				},
 				turn_detection: null,
@@ -146,9 +146,9 @@ export function streamCaptions(key, authorize) {
 		provider.addEventListener("close", () => {
 			if (phase !== "translating") fail()
 		})
-		const hints = liveHints(result.hwmrPairs)
+		const hints = liveHints(result.hwmr)
 		if (protocol === modes.live) {
-			transcribe = liveTranslation(lang, key, signal, send, finish, hints)
+			transcribe = liveTranslation(lang, key, signal, send, finish, { hints, hwmr: result.hwmr })
 			if (lang === "en" || lang === "zh-Hans" || lang === "zh-Hant") {
 				input = liveInput({
 					append, commit, finish, signal,

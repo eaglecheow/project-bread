@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers"
 import { caption, LANGUAGES, MAX_WAV_BYTES } from "./server/caption.mjs"
-import { selectedHwmrPairs } from "./server/hwmr.mjs"
+import { selectedHwmr } from "./server/hwmr.mjs"
 import { streamCaptions } from "./server/stream.mjs"
 import { glossaryProblem } from "./site/glossary.mjs"
 
@@ -93,7 +93,7 @@ export class Meeting extends DurableObject {
 			if (mode !== "live" || !codeId) return { expiresAt }
 			const [code] = this.sql.exec("SELECT glossary FROM access WHERE id = ?", codeId)
 			return code?.glossary
-				? { expiresAt, hwmrPairs: selectedHwmrPairs(JSON.parse(code.glossary)) }
+				? { expiresAt, hwmr: selectedHwmr(JSON.parse(code.glossary)) }
 				: { expiresAt }
 		}
 		if (path === "/api/admin/logout") {
