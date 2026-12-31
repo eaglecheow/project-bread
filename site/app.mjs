@@ -607,14 +607,18 @@ function addCaption(text, language) {
 	return line
 }
 
-function appendDelta(line, text, language) {
+function appendDelta(line, text, language, correction) {
 	const previous = line?.textContent ?? ""
+	const follow = followsCaptions()
+	const { from, to } = correction ?? {}
+	if (typeof from === "string" && from && typeof to === "string" && previous.endsWith(from)) {
+		line.firstChild.replaceData(previous.length - from.length, from.length, to)
+	}
 	const newSentence = /[.!?。！？]["”’」』]*\s*$/u.test(previous) && /[\p{L}\p{N}]/u.test(text)
 	const decimal = /\d\.$/.test(previous) && /^\d/.test(text)
 	if (!line || (newSentence && !decimal) || previous.length >= 240) {
 		return text.trimStart() ? addCaption(text.trimStart(), language) : line
 	}
-	const follow = followsCaptions()
 	line.firstChild.appendData(text)
 	if (follow) captionScroll.scrollTop = captionScroll.scrollHeight
 	return line
@@ -662,7 +666,7 @@ function connectStream(run) {
 		socket.onmessage = ({ data }) => {
 			if (!isCapturing(run)) return
 			try {
-				const { type, text, error } = JSON.parse(data)
+				const { type, text, error, correction } = JSON.parse(data)
 				if (type === "ready" && run.phase === "connecting") {
 					clearTimeout(timer)
 					return resolve()
@@ -676,9 +680,10 @@ function connectStream(run) {
 					return fail()
 				}
 				if (typeof text !== "string") return fail()
-				if (type === "caption") addCaption(text, run.language)
+				if (type === "caption" && run.language.startsWith("zh-")) line = appendDelta(line, text, run.language)
+				else if (type === "caption") addCaption(text, run.language)
 				else if (type === "delta" && correct) drafts = updateCorrections(drafts, correct(text), run.language)
-				else if (type === "delta") line = appendDelta(line, text, run.language)
+				else if (type === "delta") line = appendDelta(line, text, run.language, correction)
 				else fail()
 			} catch {
 				fail()

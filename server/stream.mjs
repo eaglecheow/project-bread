@@ -1,5 +1,6 @@
-import { LANGUAGES, translate } from "./caption.mjs"
+import { LANGUAGES } from "./caption.mjs"
 import { liveHints } from "./hwmr.mjs"
+import { liveTranslation } from "./live.mjs"
 import { liveInput } from "./live-input.mjs"
 
 const baseUrl = "https://api.openai.com/v1/realtime"
@@ -34,86 +35,6 @@ const modes = {
 		append: "session.input_audio_buffer.append",
 		stop: "session.close",
 	},
-}
-
-function untranslatedSuffix(transcript, sent) {
-	if (transcript.startsWith(sent)) return transcript.slice(sent.length)
-	const letters = /[\p{L}\p{M}\p{N}]/gu
-	const prefix = sent.match(letters) ?? []
-	let index = 0
-	for (const match of transcript.matchAll(letters)) {
-		if (index === prefix.length) return transcript.slice(match.index)
-		if (match[0].toLowerCase() !== prefix[index++].toLowerCase()) return null
-	}
-	return index === prefix.length ? "" : null
-}
-
-function liveTranslation(lang, key, signal, send, finish, hints) {
-	let pending = ""
-	let first = 0
-	let next = 0
-	let translating = false
-	let timer
-	let complete = false
-	let item
-	let draft = ""
-	signal.addEventListener("abort", () => clearTimeout(timer))
-
-	function schedule() {
-		clearTimeout(timer)
-		if (translating || signal.aborted) return
-		if (!/[\p{L}\p{N}]/u.test(pending)) {
-			if (complete) finish()
-			return
-		}
-		const now = Date.now()
-		const pause = /[.!?。！？]\s*$/.test(pending) ? 100 : 800
-		const due = Math.max(next, Math.min(first + 3200, now + pause))
-		timer = setTimeout(flush, complete ? 0 : Math.max(0, due - now))
-	}
-
-	async function flush() {
-		const phrase = pending.trim()
-		pending = ""
-		if (!phrase || signal.aborted) return
-		translating = true
-		next = Date.now() + 2000
-		try {
-			const timeout = AbortSignal.any([signal, AbortSignal.timeout(12_000)])
-			const text = await translate(phrase, lang, key, {
-				signal: timeout, live: true, terms: hints?.forPhrase(phrase),
-			})
-			if (text && !signal.aborted) send({ type: "caption", text })
-			translating = false
-			if (pending || complete) schedule()
-		} catch {
-			finish("unavailable")
-		}
-	}
-
-	return (event, final) => {
-		if (complete) return
-		if (event.item_id !== item) {
-			item = event.item_id
-			draft = ""
-		}
-		if (!pending) first = Date.now()
-		if (event.type.endsWith(".completed")) {
-			const queued = Math.min(draft.length, pending.length)
-			const sent = draft.slice(0, draft.length - queued)
-			const rest = untranslatedSuffix(event.transcript, sent)
-			if (rest !== null) pending = pending.slice(0, pending.length - queued) + rest
-			draft = ""
-		} else {
-			if (typeof event.delta !== "string") return finish("unavailable")
-			draft += event.delta
-			pending += event.delta
-			if (draft.length > 128_000) return finish("backlog")
-		}
-		if (pending.length > 1024) return finish("backlog")
-		complete = final
-		schedule()
-	}
 }
 
 export function streamCaptions(key, authorize) {

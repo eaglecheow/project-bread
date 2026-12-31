@@ -228,6 +228,29 @@ test("Live appends five seconds of audio while waiting for a segment with no pri
 	assert.deepEqual(client.messages.at(-1), { type: "done" })
 })
 
+test("Live routes the acknowledged item's deltas before completion", async t => {
+	const { client, send, stop, ack, delta, complete, flush } = await open(t, "zh-Hans")
+	send(25, 260)
+	send(1, 300)
+	delta("請帶筆記本。", "second")
+	delta("我們中午見。")
+	ack()
+	await flush(100)
+	assert.deepEqual(client.messages, [{ type: "ready" }, { type: "delta", text: "我们中午见。" }])
+	complete("我們中午見。")
+	await flush(100)
+	assert.deepEqual(client.messages.at(-1), { type: "delta", text: "请带笔记本。" })
+	stop()
+	ack("second")
+	complete("請帶筆記本。", "second")
+	assert.deepEqual(client.messages, [
+		{ type: "ready" },
+		{ type: "delta", text: "我们中午见。" },
+		{ type: "delta", text: "请带笔记本。" },
+		{ type: "done" },
+	])
+})
+
 test("Live re-arms after an empty transcript when fresh speech follows sustained silence", async t => {
 	const { provider, send, ack, complete } = await open(t)
 	send(25, 260)
