@@ -24,15 +24,92 @@ function captions(lang, entries = glossary) {
 	}
 }
 
-test("each HWMR suggestion works across every split and preserves the preferred wording", () => {
+test("each HWMR caption correction works across every split and preserves the preferred wording", () => {
 	assert.equal(glossaryProblem(hwmrGlossary), undefined)
 	for (const { lang, from, to } of hwmrGlossary) {
+		if (lang === "en-zh") continue
 		for (let split = 1; split < from.length; split++) {
 			const send = captions(lang, hwmrGlossary)
 			send(from.slice(0, split))
 			assert.equal(send(from.slice(split) + ", " + to).join(""), to + ", " + to)
 		}
 	}
+})
+
+test("each HWMR bilingual term works across every split when its translation is unambiguous", () => {
+	const pairs = hwmrGlossary.filter(({ lang }) => lang === "en-zh")
+	for (const lang of ["en", "zh"]) {
+		const translations = new Map()
+		for (const { from, to } of pairs) {
+			const [source, target] = lang === "en" ? [to, from] : [from, to]
+			translations.set(source, [...(translations.get(source) ?? []), target])
+		}
+		for (const [source, choices] of translations) {
+			const expected = choices.length === 1 ? choices[0] : source
+			for (let split = 1; split < source.length; split++) {
+				const send = captions(lang, hwmrGlossary)
+				send(source.slice(0, split))
+				assert.equal(send(source.slice(split) + ",").join(""), expected + ",", source)
+			}
+		}
+	}
+})
+
+test("bilingual pairs match longest whole phrases only in the opposite caption language", () => {
+	const zh = captions("zh", hwmrGlossary)
+	zh("认识LORD JESUS CH")
+	assert.equal(zh("RIST，God's economy、LORD’S RECOVERY、TriUNE GOD和三一神。").join(""),
+		"认识主耶稣基督，神的经纶、主的恢复、三一神和三一神。")
+	assert.deepEqual(captions("zh", hwmrGlossary)("unchurch church2 _church churches church."), [
+		"unchurch church2 _church churches 召会.",
+	])
+	const en = captions("en", hwmrGlossary)
+	en("We read about 主耶")
+	assert.equal(en("稣基督 and the Triune God, not 我们相信主耶稣基督是主。").join(""),
+		"We read about Lord Jesus Christ and the Triune God, not 我们相信主耶稣基督是主。")
+	const isolated = captions("en", hwmrGlossary)
+	assert.deepEqual(isolated("主耶稣"), ["Lord Jesus"])
+	assert.deepEqual(isolated("说。"), ["主耶稣说。"])
+	assert.equal(realtimeCorrections(hwmrGlossary, "ms"), null)
+})
+
+test("an ambiguous bilingual match preserves its casing and blocks a shorter phrase", () => {
+	const zh = captions("zh", hwmrGlossary)
+	zh("FIRSTBORN Son of")
+	assert.deepEqual(zh(" God 与 Son of God"), ["FIRSTBORN Son of God 与 神的儿子"])
+	assert.deepEqual(captions("en", hwmrGlossary)("新约、神人、主耶稣。"), ["新约、神人、Lord Jesus。"])
+})
+
+test("a bilingual match consumes the original characters when lowercase expands a letter", () => {
+	const zh = captions("zh", [{ lang: "en-zh", from: "İzmir", to: "伊兹密尔" }])
+	zh("İz")
+	assert.deepEqual(zh("mir。"), ["伊兹密尔。"])
+})
+
+test("caption corrections take priority for the same source", () => {
+	const entries = [...hwmrGlossary,
+		{ lang: "zh", from: "firstborn Son of God", to: "神的长子" },
+		{ lang: "zh", from: "Lord Jesus", to: "主耶稣自己" },
+		{ lang: "en", from: "神人", to: "God-man" },
+	]
+	assert.deepEqual(captions("zh", entries)("Firstborn Son of God 与 Lord Jesus。"), ["神的长子 与 主耶稣自己。"])
+	assert.deepEqual(captions("en", entries)("神人。"), ["God-man。"])
+})
+
+test("validation permits distinct bilingual translations and rejects a duplicated pair", () => {
+	const testament = { lang: "en-zh", from: "New Testament", to: "新约" }
+	assert.equal(glossaryProblem([
+		testament, { ...testament, from: "new covenant" }, { ...testament, to: "新约圣经" },
+		{ lang: "en", from: testament.from, to: "the New Testament" },
+	]), undefined)
+	assert.deepEqual(glossaryProblem([testament, { ...testament, from: "NEW Testament" }]), {
+		error: "glossaryBilingualDuplicate", index: 1,
+	})
+	const economy = ["God's economy", "God’s economy"].map(from => ({ lang: "en-zh", from, to: "神的经纶" }))
+	assert.deepEqual(glossaryProblem(economy), { error: "glossaryBilingualDuplicate", index: 1 })
+	assert.deepEqual(glossaryProblem([{ ...testament, from: testament.to, to: testament.from }]), {
+		error: "glossaryBilingualFormat", index: 0,
+	})
 })
 
 test("HWMR corrects church phrases without changing the verb 教会 or unrelated spiritual terms", () => {
@@ -59,6 +136,21 @@ test("HWMR corrects additional church terms across split captions", () => {
 	zh("会、教会的立")
 	zh("场与教会聚")
 	assert.deepEqual(zh("会，也谈到圣灵。"), ["他教会我们认识七个召会、召会的立场与召会聚会，也谈到圣灵。"])
+})
+
+test("HWMR corrects Lord Jesus and Lord Jesus Christ across split captions", () => {
+	const en = captions("en", hwmrGlossary)
+	assert.deepEqual(en("They spoke of the lord jesus"), ["They spoke of the Lord Jesus"])
+	assert.deepEqual(en(" christ, prayed to the lord jesus, and read overlord jesus and lord jesusa."), [
+		"They spoke of the Lord Jesus Christ, prayed to the Lord Jesus, and read overlord jesus and lord jesusa.",
+	])
+})
+
+test("HWMR corrects 基督身体的建造 across split captions", () => {
+	const zh = captions("zh", hwmrGlossary)
+	zh("他教会我们认识基督的身体，也谈到基督的身")
+	zh("体的建")
+	assert.deepEqual(zh("造和房屋的建造。"), ["他教会我们认识基督的身体，也谈到基督身体的建造和房屋的建造。"])
 })
 
 test("a partial match can change as new letters arrive, without replacing the result again", () => {

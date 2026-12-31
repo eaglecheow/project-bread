@@ -1,5 +1,5 @@
 import { startMicrophone } from "./microphone.mjs"
-import { glossaryKey, glossaryProblem, maxGlossaryPairs, realtimeCorrections } from "./glossary.mjs"
+import { glossaryProblem, glossarySourceKey, maxGlossaryPairs, realtimeCorrections } from "./glossary.mjs"
 import { hwmrGlossary } from "./hwmr.mjs"
 import { strings } from "./strings.mjs"
 
@@ -171,6 +171,7 @@ interfaceSelect.addEventListener("change", () => {
 		node.setAttribute("aria-label", dictionary[node.dataset.label])
 	}
 	renderCodeResult()
+	renderGlossaryCount()
 })
 
 class ApiError extends Error {
@@ -332,7 +333,16 @@ function clearGlossaryError() {
 	for (const field of glossaryFields) field.removeAttribute("aria-invalid")
 }
 
-glossary.addEventListener("input", clearGlossaryError)
+function renderGlossaryCount() {
+	const count = glossaryFields.reduce((total, field) =>
+		total + field.value.split("\n").filter(line => line.trim()).length, 0)
+	byId("glossary-count").textContent = dictionary.glossaryCount(count, maxGlossaryPairs)
+}
+
+glossary.addEventListener("input", () => {
+	clearGlossaryError()
+	renderGlossaryCount()
+})
 
 function setGlossaryBusy(busy) {
 	addHwmr.disabled = busy
@@ -343,6 +353,7 @@ function clearGlossary() {
 	clearGlossaryError()
 	glossary.open = false
 	for (const field of glossaryFields) field.value = ""
+	renderGlossaryCount()
 	setGlossaryBusy(false)
 }
 
@@ -354,7 +365,7 @@ function readGlossary() {
 			const line = match[0]
 			if (!line.trim()) continue
 			const parts = line.split(/=>|[=＝→\t]/)
-			entries.push({ lang: field.lang, from: parts[0].trim(), to: parts.length === 2 ? parts[1].trim() : "" })
+			entries.push({ lang: field.dataset.glossaryLang, from: parts[0].trim(), to: parts.length === 2 ? parts[1].trim() : "" })
 			rows.push({ field, start: match.index, end: match.index + line.length })
 		}
 	}
@@ -374,18 +385,19 @@ function readGlossary() {
 addHwmr.addEventListener("click", () => {
 	const entries = readGlossary()
 	if (!entries) return
-	const sources = new Set(entries.map(glossaryKey))
-	const missing = hwmrGlossary.filter(entry => !sources.has(glossaryKey(entry)))
+	const sources = new Set(entries.map(glossarySourceKey))
+	const missing = hwmrGlossary.filter(entry => !sources.has(glossarySourceKey(entry)))
 	if (entries.length + missing.length > maxGlossaryPairs) {
 		setCopy(byId("glossary-error"), "glossaryHwmrLimit")
 		return
 	}
 	for (const field of glossaryFields) {
-		const lines = missing.filter(entry => entry.lang === field.lang).map(({ from, to }) => from + " = " + to)
+		const lines = missing.filter(entry => entry.lang === field.dataset.glossaryLang).map(({ from, to }) => from + " = " + to)
 		if (!lines.length) continue
 		const separator = field.value && !field.value.endsWith("\n") ? "\n" : ""
 		field.value += separator + lines.join("\n")
 	}
+	renderGlossaryCount()
 })
 
 function showUnconfirmedGlossary(current) {

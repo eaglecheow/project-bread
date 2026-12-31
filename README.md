@@ -29,11 +29,19 @@ Both streaming modes send audio during pauses. Stop the microphone during breaks
 ### Correct church terms in Realtime Translate
 
 1. Sign in as a host and open the [Realtime Translate glossary](docs/glossary.png) before generating a code.
-2. Choose **Add HWMR terms** to review 47 [English and Simplified Chinese suggestions](docs/hwmr-terms.md) from *Holy Word for Morning Revival* and the related *Morning Watch* readings. Your existing entries take priority. If you need more than three additional pairs, add the suggestions first and remove any lines you won’t use.
-3. To add your own corrections, put the caption you saw on the left and the wording you prefer on the right. Use one line per pair, such as `life giving spirit = life-giving Spirit` under **English captions** or `教会生活 = 召会生活` under **Chinese captions**. You can also paste two tab-separated columns. Both fields share a limit of 50 pairs, with up to 64 characters per phrase.
-4. Choose **Generate code**. Check the saved count before sharing the code. Each new code starts with an empty editor.
+2. Choose **Add HWMR terms**. An empty glossary gets all [203 English and Simplified Chinese terms](docs/hwmr-terms.md) and 49 caption corrections. That leaves room for 48 more entries.
+3. Review the three fields below. Use one pair per line. You can paste two tab-separated columns. Each phrase can have up to 64 characters. The three fields share a limit of 300 pairs.
+4. Choose **Generate code**. With the full preset, check for **252 glossary pairs saved** before you share the code. Each new code starts with an empty editor.
 
-Each listener’s browser corrects the displayed text as it arrives. It applies the longest matching phrase once. English matches whole words regardless of case. Chinese matches the characters you enter, including the script. Use specific phrases. For example, changing every occurrence of 教会 would also change the verb in 教会我们. The glossary leaves Bahasa Melayu, Standard, and Live + translate unchanged.
+| Field | Example | What a listener sees |
+| --- | --- | --- |
+| Bilingual terms | `Triune God = 三一神` | When a term comes through in the other language, English captions show “Triune God” and Chinese captions show “三一神”. |
+| English captions | `life giving spirit = life-giving Spirit` | Bread corrects the spelling and capitalization in English captions. |
+| Chinese captions | `教会生活 = 召会生活` | Bread uses 召会生活 and leaves the verb in 教会我们 intact. |
+
+Each listener’s browser applies the longest matching phrase once. English matches whole words regardless of case. Chinese matches the script you enter. If a bilingual term has several translations, Bread leaves it unchanged. For example, 新约 can mean “New Testament” or “new covenant”. To choose one for the meeting, enter `新约 = New Testament` under **English captions**. An explicit correction takes priority for the same phrase.
+
+The glossary applies only to English and Chinese in Realtime Translate. It leaves Bahasa Melayu, Standard, and Live + translate unchanged.
 
 Anyone with the code can read the corrections. Leave out private notes. Bread never sends the glossary to OpenAI. The glossary only affects matching caption text. It cannot change what the model hears or the audio it generates.
 
@@ -57,6 +65,8 @@ Open [http://127.0.0.1:8787](http://127.0.0.1:8787). Use that exact address so i
 ## Deploy
 
 GitHub Pages serves the static files. The Cloudflare Worker validates the password, enforces deadlines and usage limits, and calls OpenAI. Its SQLite-backed Durable Object keeps access state across Worker restarts. A static site alone cannot protect the API key.
+
+For the 300-pair glossary, update the Worker before you publish the client. Older Workers reject bilingual entries and lists over 50 pairs. Listeners with an older page open should reload it before they join a new meeting.
 
 ### 1. Set up the Worker
 

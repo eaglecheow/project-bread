@@ -384,7 +384,10 @@ test("a host pastes corrections for one code and listeners see only their Realti
 				assert.deepEqual(event.session, { audio: { output: { language: lang } } })
 				send({ type: "session.updated" })
 			} else if (event.type === "session.close") {
-				send({ type: "session.output_transcript.delta", delta: lang === "zh" ? "林。" : "rite!" })
+				send({
+					type: "session.output_transcript.delta",
+					delta: lang === "zh" ? "林。 God's economy。" : "rite! 新耶路撒冷.",
+				})
 				send({ type: "session.closed" })
 			} else if (!sent) {
 				sent = true
@@ -401,6 +404,7 @@ test("a host pastes corrections for one code and listeners see only their Realti
 	await editor.click()
 	const en = page.getByLabel("English captions", { exact: true })
 	const zh = page.getByLabel("Chinese captions", { exact: true })
+	const bilingual = page.getByLabel("Bilingual terms", { exact: true })
 	assert.equal(await en.inputValue(), "")
 	await en.fill("holy sprite = Spirit\nHoly Sprite = Ghost")
 	await button(page, "Generate code").click()
@@ -413,17 +417,22 @@ test("a host pastes corrections for one code and listeners see only their Realti
 	await button(page, "Generate code").click()
 	await page.getByText(/between the phrases/).waitFor()
 	await zh.fill("圣林 = 圣灵")
+	await bilingual.fill("New Jerusalem = 新耶路撒冷\nNEW JERUSALEM = 新耶路撒冷")
+	await button(page, "Generate code").click()
+	await page.getByText(/each English and Chinese pair only once/).waitFor()
+	await bilingual.fill("New Jerusalem = 新耶路撒冷\nGod’s economy = 神的经纶")
 	assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
 	await button(page, "Generate code").click()
-	await page.getByText("3 glossary pairs saved", { exact: true }).waitFor()
+	await page.getByText("5 glossary pairs saved", { exact: true }).waitFor()
 	await page.getByLabel("Interface language").selectOption("zh-Hans")
-	await page.getByText("已保存 3 组术语", { exact: true }).waitFor()
+	await page.getByText("已保存 5 组术语", { exact: true }).waitFor()
 	await page.getByLabel("界面语言").selectOption("en")
 	await button(page, "Copy code").click()
 	const code = await page.evaluate(() => navigator.clipboard.readText())
 	assert.equal(await en.inputValue(), "")
+	assert.equal(await bilingual.inputValue(), "")
 	await button(page, "Generate another code").click()
-	await page.getByText("3 glossary pairs saved", { exact: true }).waitFor({ state: "hidden" })
+	await page.getByText("5 glossary pairs saved", { exact: true }).waitFor({ state: "hidden" })
 	await button(page, "Copy code").click()
 	const plain = await page.evaluate(() => navigator.clipboard.readText())
 	assert.notEqual(plain, code)
@@ -433,8 +442,8 @@ test("a host pastes corrections for one code and listeners see only their Realti
 	assert.equal(await en.inputValue(), "")
 
 	for (const [meeting, lang, expected] of [
-		[code, "en", "<b>Holy Spirit</b>!"], [code, "zh", "我们求圣灵。"],
-		[code, "ms", "holy sprite!"], [plain, "en", "holy sprite!"],
+		[code, "en", "<b>Holy Spirit</b>! New Jerusalem."], [code, "zh", "我们求圣灵。 神的经纶。"],
+		[code, "ms", "holy sprite! 新耶路撒冷."], [plain, "en", "holy sprite! 新耶路撒冷."],
 	]) {
 		await accessCode(page).fill(meeting)
 		await button(page, "Join meeting").click()
@@ -492,7 +501,7 @@ test("a host keeps the draft when the server does not confirm the glossary", asy
 	assert.equal(await page.getByText("1 glossary pair saved", { exact: true }).count(), 0)
 })
 
-test("a host adds and edits HWMR terms without replacing their glossary draft", async t => {
+test("a host saves the full HWMR glossary and can override terms without losing their draft", async t => {
 	const url = await serve(t)
 	const page = await open(await launchBrowser(t), url, 320)
 	await page.setViewportSize({ width: 320, height: 568 })
@@ -502,11 +511,15 @@ test("a host adds and edits HWMR terms without replacing their glossary draft", 
 	const add = button(page, "Add HWMR terms")
 	await page.getByText("Meeting access", { exact: true }).waitFor()
 	assert.equal(await add.isVisible(), false)
-	await page.getByText("Realtime Translate glossary (optional)").click()
+	const editor = page.getByText("Realtime Translate glossary (optional)")
+	await editor.click()
 	const en = page.getByLabel("English captions", { exact: true })
 	const zh = page.getByLabel("Chinese captions", { exact: true })
+	const bilingual = page.getByLabel("Bilingual terms", { exact: true })
 	assert.equal(await en.inputValue(), "")
 	assert.equal(await zh.inputValue(), "")
+	assert.equal(await bilingual.inputValue(), "")
+	await page.getByText("0 / 300 pairs", { exact: true }).waitFor()
 
 	await en.fill("incomplete pair")
 	await add.click()
@@ -514,25 +527,42 @@ test("a host adds and edits HWMR terms without replacing their glossary draft", 
 	assert.equal(await en.inputValue(), "incomplete pair")
 	assert.equal(await zh.inputValue(), "")
 
-	const oversized = Array.from({ length: 51 - hwmrGlossary.length }, (_, index) =>
+	const oversized = Array.from({ length: 49 }, (_, index) =>
 		"phrase " + index + " = term " + index).join("\n")
 	await en.fill(oversized)
 	await page.getByLabel("Interface language").selectOption("zh-Hans")
+	await page.getByText("49 / 300 组", { exact: true }).waitFor()
 	await button(page, "加入晨兴圣言术语").click()
-	await page.getByText(/加入晨兴圣言术语后会超过 50 组/).waitFor()
+	await page.getByText(/加入晨兴圣言术语后会超过 300 组/).waitFor()
 	assert.equal(await page.getByLabel("英文字幕", { exact: true }).inputValue(), oversized)
 	assert.equal(await page.getByLabel("中文字幕", { exact: true }).inputValue(), "")
+	assert.equal(await page.getByLabel("双语术语", { exact: true }).inputValue(), "")
 	await page.getByLabel("界面语言").selectOption("en")
 
-	const draftEn = "  BODY OF CHRIST   =>   Christ’s Body  \n\nkept = Host term \n"
-	const draftZh = "圣林 → 圣灵\nBODY OF CHRIST = 基督的身体"
+	await en.fill("")
+	await add.click()
+	await page.getByText("252 / 300 pairs", { exact: true }).waitFor()
+	await button(page, "Generate code").click()
+	await page.getByText("252 glossary pairs saved", { exact: true }).waitFor()
+	await button(page, "Copy code").click()
+	const fullCode = await page.evaluate(() => navigator.clipboard.readText())
+	await editor.click()
+	await page.getByText("0 / 300 pairs", { exact: true }).waitFor()
+
+	const draftEn = "  BODY OF CHRIST   =>   Christ’s Body  \n\n"
+	const draftZh = "诸天的国 = 天国"
+	const draftBilingual = "FIRSTBORN Son of God = 神的首生子"
 	await en.fill(draftEn)
 	await zh.fill(draftZh)
+	await bilingual.fill(draftBilingual)
 	await add.click()
 	const withTermsEn = await en.inputValue()
 	const withTermsZh = await zh.inputValue()
+	const withTermsBilingual = await bilingual.inputValue()
 	assert.ok(withTermsEn.startsWith(draftEn))
 	assert.ok(withTermsZh.startsWith(draftZh + "\n"))
+	assert.ok(withTermsBilingual.startsWith(draftBilingual + "\n"))
+	assert.equal(withTermsBilingual.match(/^firstborn Son of God\s*=/gim).length, 1)
 	assert.ok(!withTermsEn.includes("body of christ = Body of Christ"))
 	assert.ok(withTermsZh.includes("教会生活 = 召会生活"))
 	assert.match(withTermsEn, /^triune god = Triune God$/m)
@@ -542,6 +572,8 @@ test("a host adds and edits HWMR terms without replacing their glossary draft", 
 	await add.click()
 	assert.equal(await en.inputValue(), edited)
 	assert.equal(await zh.inputValue(), withTermsZh)
+	assert.equal(await bilingual.inputValue(), withTermsBilingual)
+	await page.getByText("251 / 300 pairs", { exact: true }).waitFor()
 	assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
 
 	const save = Promise.withResolvers()
@@ -551,29 +583,45 @@ test("a host adds and edits HWMR terms without replacing their glossary draft", 
 	}, { times: 1 })
 	const saving = page.waitForRequest("**/api/admin/codes")
 	try {
-		await button(page, "Generate code").click()
+		await button(page, "Generate another code").click()
 		await saving
 		assert.equal(await add.isEnabled(), false)
 		assert.equal(await en.isEnabled(), false)
 		assert.equal(await zh.isEnabled(), false)
+		assert.equal(await bilingual.isEnabled(), false)
 	} finally {
 		save.resolve()
 	}
-	await page.getByText(`${hwmrGlossary.length + 3} glossary pairs saved`, { exact: true }).waitFor()
+	await page.getByText("251 glossary pairs saved", { exact: true }).waitFor()
 	await button(page, "Copy code").click()
 	const code = await page.evaluate(() => navigator.clipboard.readText())
 	await button(page, "Sign out").click()
-	await accessCode(page).fill(code)
-	const joining = page.waitForResponse("**/api/join")
-	await button(page, "Join meeting").click()
-	const { glossary } = await (await joining).json()
+	async function join(meeting) {
+		await accessCode(page).fill(meeting)
+		const joining = page.waitForResponse("**/api/join")
+		await button(page, "Join meeting").click()
+		const { glossary } = await (await joining).json()
+		await button(page, "Leave meeting").click()
+		return glossary
+	}
+	const full = await join(fullCode)
+	assert.deepEqual(full, hwmrGlossary)
+	const fullPairs = full.filter(({ lang }) => lang === "en-zh")
+	assert.equal(new Set(fullPairs.map(({ from, to }) => JSON.stringify([from.toLowerCase(), to]))).size, 203)
+	assert.equal(full.length - fullPairs.length, 49)
+	const glossary = await join(code)
+	assert.equal(glossary.length, 251)
+	assert.deepEqual(glossary.filter(pair => pair.from.toLowerCase() === "firstborn son of god"), [
+		{ lang: "en-zh", from: "FIRSTBORN Son of God", to: "神的首生子" },
+	])
 	for (const entry of [
 		{ lang: "en", from: "BODY OF CHRIST", to: "Christ’s Body" },
 		{ lang: "en", from: "triune god", to: "The Triune God" },
 		{ lang: "en", from: "lord jesus christ", to: "Lord Jesus Christ" },
-		{ lang: "zh", from: "圣林", to: "圣灵" },
-		{ lang: "zh", from: "BODY OF CHRIST", to: "基督的身体" },
+		{ lang: "en", from: "lord jesus", to: "Lord Jesus" },
+		{ lang: "zh", from: "诸天的国", to: "天国" },
 		{ lang: "zh", from: "教会的立场", to: "召会的立场" },
+		{ lang: "zh", from: "基督的身体的建造", to: "基督身体的建造" },
 	]) {
 		assert.deepEqual(glossary.find(pair => pair.lang === entry.lang && pair.from === entry.from), entry)
 	}
