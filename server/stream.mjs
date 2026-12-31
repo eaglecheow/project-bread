@@ -1,9 +1,11 @@
 import { LANGUAGES, translate } from "./caption.mjs"
 import { liveHints } from "./hwmr.mjs"
+import { liveInput } from "./live-input.mjs"
 
 const baseUrl = "https://api.openai.com/v1/realtime"
 const frameMs = 200
 const frameBytes = 24_000 * 2 * frameMs / 1000
+const transcriptionCompleted = "conversation.item.input_audio_transcription.completed"
 const modes = {
 	live: {
 		url: baseUrl + "?intent=transcription",
@@ -122,6 +124,7 @@ export function streamCaptions(key, authorize) {
 	let provider
 	let protocol
 	let transcribe
+	let input
 	let deadline
 	let budget
 	let timeout
@@ -129,6 +132,8 @@ export function streamCaptions(key, authorize) {
 	let audioEnd = 0
 	const send = event => socket.send(JSON.stringify(event))
 	const upstream = event => provider.send(JSON.stringify(event))
+	const append = data => upstream({ type: protocol.append, audio: new Uint8Array(data).toBase64() })
+	const commit = () => upstream({ type: protocol.stop })
 
 	function finish(error) {
 		if (phase === "closed") return
@@ -175,10 +180,14 @@ export function streamCaptions(key, authorize) {
 				case "session.closed":
 					if (protocol === modes.realtime && phase === "draining") return finish()
 					return fail()
+				case "input_audio_buffer.committed":
+					return input?.committed(event.item_id)
 				case "conversation.item.input_audio_transcription.delta":
+					if (input) return input.delta(event)
 					transcribe?.(event, false)
 					return
-				case "conversation.item.input_audio_transcription.completed":
+				case transcriptionCompleted:
+					if (input) return input.complete(event, phase === "draining")
 					if (!transcribe) return
 					if (phase === "draining") phase = "translating"
 					transcribe(event, phase === "translating")
@@ -217,7 +226,18 @@ export function streamCaptions(key, authorize) {
 			if (phase !== "translating") fail()
 		})
 		const hints = liveHints(result.hwmrPairs)
-		if (protocol === modes.live) transcribe = liveTranslation(lang, key, signal, send, finish, hints)
+		if (protocol === modes.live) {
+			transcribe = liveTranslation(lang, key, signal, send, finish, hints)
+			if (lang === "en" || lang === "zh-Hans" || lang === "zh-Hant") {
+				input = liveInput({
+					append, commit, finish, signal,
+					deliver(event, final) {
+						if (final) phase = "translating"
+						transcribe(event ?? { type: transcriptionCompleted, transcript: "" }, final)
+					},
+				})
+			}
+		}
 		upstream({ type: "session.update", session: protocol.configure(lang, hints) })
 		let renewing = false
 		budget = setInterval(async () => {
@@ -251,7 +271,8 @@ export function streamCaptions(key, authorize) {
 				clearInterval(budget)
 				limit(12_000)
 				if (transcribe && !frames) return finish()
-				return upstream({ type: protocol.stop })
+				if (input) return input.stop()
+				return commit()
 			}
 			if (!(data instanceof ArrayBuffer) || data.byteLength !== frameBytes) return finish("invalid_request")
 			const now = Date.now()
@@ -259,7 +280,8 @@ export function streamCaptions(key, authorize) {
 			audioEnd = Math.max(now, audioEnd) + frameMs
 			frames++
 			limit(8000)
-			upstream({ type: protocol.append, audio: new Uint8Array(data).toBase64() })
+			if (input) return input.append(data)
+			append(data)
 		} catch {
 			fail()
 		}
