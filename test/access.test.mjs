@@ -122,6 +122,28 @@ test("a glossary belongs to one code across reloads and expires with that code",
 	assert.equal(requests.length, 0)
 })
 
+test("Standard provider requests stay the same with or without a saved HWMR term", async t => {
+	const payloads = []
+	const { login, post, join } = service(t, {}, async request => {
+		if (request.url.endsWith("/audio/transcriptions")) {
+			const body = await request.formData()
+			body.delete("file")
+			payloads.push(Object.fromEntries(body))
+			return Response.json({ text: "三一神" })
+		}
+		payloads.push(await request.json())
+		return Response.json({ choices: [{ message: { content: "Triune God" } }] })
+	})
+	const { token } = await login()
+	for (const glossary of [[], [{ lang: "en-zh", from: "Triune God", to: "三一神" }]]) {
+		const { code } = await post("admin/codes", { token, body: { glossary } })
+		const member = await join(code)
+		await post("captions?lang=en", { token: member.token, body: audio })
+	}
+	assert.equal(payloads.length, 4)
+	assert.deepEqual(payloads.slice(2), payloads.slice(0, 2))
+})
+
 test("invalid glossaries never issue a code", async t => {
 	const { post, login } = service(t)
 	const { token } = await login()

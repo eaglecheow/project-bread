@@ -6,7 +6,7 @@ Bread turns mixed English and Mandarin speech into live text. Each listener choo
 
 ## At a meeting
 
-1. The host opens **Admin login**, enters the admin password and can [add Realtime terms](#correct-church-terms-in-realtime-translate) before selecting **Generate code**. Share the six-character code privately. The expiry time appears below the code in the host’s local time.
+1. The host opens **Admin login**, enters the admin password and can [add meeting terms](#use-the-meeting-glossary) before selecting **Generate code**. Share the six-character code privately. The expiry time appears below the code in the host’s local time.
 2. Enter the code on your own device. Choose a [caption mode and language](docs/captions.png). The globe switches the interface between English and Simplified Chinese.
 3. Get everyone’s consent before choosing **Start microphone**. Grant the browser permission. Each listener’s microphone picks up the room independently. The host does not broadcast a shared audio feed.
 4. Use **A−** and **A+** to adjust text size. In Standard mode, you can change language for the next clip.
@@ -21,7 +21,7 @@ Each listener starts in **Standard**. To change modes or switch languages while 
 | Mode | How captions arrive | Languages |
 | --- | --- | --- |
 | Standard | Bread transcribes and translates short clips after pauses or every six seconds of continuous speech. | English, Simplified Chinese, Traditional Chinese, Bahasa Melayu |
-| Live + translate | OpenAI transcribes a continuous stream. Bread sends each new phrase for a separate translation. | Same as Standard |
+| Live + translate | OpenAI transcribes a continuous stream. Bread sends each new phrase for translation with any matching HWMR terms. | Same as Standard |
 | Realtime Translate | OpenAI translates the stream directly. The text appears as it arrives. | English, Chinese without a script choice, Bahasa Melayu |
 
 Both streaming modes send audio during pauses. Stop the microphone during breaks to avoid paying for silence. Realtime Translate also produces translated audio. The Worker discards that audio and sends only text to the browser.
@@ -34,24 +34,26 @@ Open **Terminology Library** on the join screen. You can bookmark the page at `#
 - In **Source PDFs**, look up a filename and its ZIP archive. Open your own PDF to read the passage. Count the cover as page 1.
 - In **Meeting glossary**, keep the preset or choose **Clear** and select individual entries. You can also choose from 20 optional caption corrections. Copy each group into its matching glossary field.
 
-### Correct church terms in Realtime Translate
+### Use the meeting glossary
 
-1. Sign in as a host and open the [Realtime Translate glossary](docs/glossary.png) before generating a code.
+1. Sign in as a host and open [**Meeting glossary**](docs/glossary.png) before generating a code.
 2. Choose **Add HWMR terms**. An empty glossary gets all [203 English and Simplified Chinese terms](docs/hwmr-terms.md) and 49 caption corrections. That leaves room for 48 more entries. To choose a subset instead, open **Terminology Library**, select **Meeting glossary**, and choose **Clear**. Select the entries you want and choose **Add selected to draft**.
 3. Review the three fields below. Use one pair per line. You can paste two tab-separated columns. Each phrase can have up to 64 characters. The three fields share a limit of 300 pairs.
 4. Choose **Generate code**. With the full preset, check for **252 glossary pairs saved** before you share the code. Each new code starts with an empty editor.
 
-| Field | Example | What a listener sees |
+Anyone with the code can read the pairs. Leave out private notes.
+
+**Live + translate** uses saved bilingual pairs that exactly match the built-in HWMR list. At the start of each stream, Bread sends OpenAI the distinct English and Chinese phrases as speech recognition keywords. For each translation, Bread sends only the pairs that match that part of the transcript. For example, if the speaker says “church life”, the translator gets `church life = 召会生活`. If several translations match, the model can use the sentence to choose. These hints work with all four caption languages, but they cannot guarantee the wording.
+
+**Realtime Translate** applies the glossary in the browser to English and Chinese captions. It leaves the audio and Bahasa Melayu captions unchanged. **Standard** ignores the glossary.
+
+| Field | Example | What a Realtime Translate listener sees |
 | --- | --- | --- |
 | Bilingual terms | `Triune God = 三一神` | When a term comes through in the other language, English captions show “Triune God” and Chinese captions show “三一神”. |
 | English captions | `life giving spirit = life-giving Spirit` | Bread corrects the spelling and capitalization in English captions. |
 | Chinese captions | `教会生活 = 召会生活` | Bread uses 召会生活 and leaves the verb in 教会我们 intact. |
 
-Each listener’s browser applies the longest matching phrase once. English matches whole words regardless of case. Chinese matches the script you enter. If a bilingual term has several translations, Bread leaves it unchanged. For example, 新约 can mean “New Testament” or “new covenant”. To choose one for the meeting, enter `新约 = New Testament` under **English captions**. An explicit correction takes priority for the same phrase.
-
-The glossary applies only to English and Chinese in Realtime Translate. It leaves Bahasa Melayu, Standard, and Live + translate unchanged.
-
-Anyone with the code can read the corrections. Leave out private notes. Bread never sends the glossary to OpenAI. The glossary only affects matching caption text. It cannot change what the model hears or the audio it generates.
+In Realtime Translate, each listener’s browser applies the longest matching phrase once. English matches whole words regardless of case. Chinese matches the script you enter. If a bilingual term has several translations, Bread leaves it unchanged. For example, 新约 can mean “New Testament” or “new covenant”. To choose one for the meeting, enter `新约 = New Testament` under **English captions**. An explicit correction takes priority for the same phrase.
 
 ## Run locally
 
@@ -74,7 +76,7 @@ Open [http://127.0.0.1:8787](http://127.0.0.1:8787). Use that exact address so i
 
 GitHub Pages serves the static files. The Cloudflare Worker validates the password, enforces deadlines and usage limits, and calls OpenAI. Its SQLite-backed Durable Object keeps access state across Worker restarts. A static site alone cannot protect the API key.
 
-For the 300-pair glossary, update the Worker before you publish the client. Older Workers reject bilingual entries and lists over 50 pairs. Listeners with an older page open should reload it before they join a new meeting.
+For the 300-pair glossary, update the Worker before you publish the client. Older Workers reject bilingual entries and lists over 50 pairs. Listeners who joined before the Worker update must rejoin to use HWMR hints in Live + translate.
 
 ### 1. Set up the Worker
 
@@ -106,7 +108,7 @@ To inspect the static output locally, run `BREAD_API_ORIGIN=https://project-brea
 ## Privacy, cost and limits
 
 - Bread holds session tokens, the meeting glossary and the latest 120 captions in tab memory. It keeps no audio or caption history on its own server. The Worker stores each code’s optional glossary as plain text alongside the hashed code. It also stores hashes of tokens and client addresses, expiry times and counters for authentication and rate limits. It discards expired records on subsequent access.
-- Each active listener uses the project’s API quota. The Worker sends audio to OpenAI. Standard and Live + translate also send transcripts for translation. Review [OpenAI’s data controls](https://platform.openai.com/docs/guides/your-data) before using Bread with sensitive conversations. Automated captions can contain errors.
+- Each active listener uses the project’s API quota. The Worker sends audio to OpenAI. Standard and Live + translate also send transcripts for translation. Only Live + translate sends matching built-in HWMR terms to OpenAI. Custom pairs, edited pairs, and caption corrections stay in Bread. Glossary hints add input tokens to translation requests. Review [OpenAI’s data controls](https://platform.openai.com/docs/guides/your-data) before using Bread with sensitive conversations. Automated captions can contain errors.
 - Standard accepts mono, 16 kHz, 16-bit PCM WAV clips up to eight seconds. The Worker rejects malformed clips and skips digital silence.
 - Streaming modes send continuous 24 kHz mono PCM16 audio, including silence, in 200 ms frames through the Worker’s `/api/stream` WebSocket. Silence can incur charges. Each stream ends after 55 minutes, when access expires, or after eight seconds without frames. Start again to continue if your meeting is still active. Stop allows up to 12 seconds for final captions. Leaving cancels the stream.
 - `DAILY_CAPTION_LIMIT` in [wrangler.jsonc](wrangler.jsonc) defaults to 18,000 units across all listeners in a 24-hour window starting with the first use. One authorized clip attempt or stream start costs one unit. A stream uses another unit every three seconds. Rejoining or generating a new code cannot reset the limit. Actual charges depend on audio duration and model usage.

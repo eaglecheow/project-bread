@@ -1,4 +1,5 @@
 import { LANGUAGES, translate } from "./caption.mjs"
+import { liveHints } from "./hwmr.mjs"
 
 const baseUrl = "https://api.openai.com/v1/realtime"
 const frameMs = 200
@@ -7,14 +8,16 @@ const modes = {
 	live: {
 		url: baseUrl + "?intent=transcription",
 		languages: Object.keys(LANGUAGES),
-		configure: () => ({
+		configure: (_, hints) => ({
 			type: "transcription",
 			audio: { input: {
 				format: { type: "audio/pcm", rate: 24_000 },
 				transcription: {
 					model: "gpt-live-transcribe",
 					languages: ["en", "zh"],
-					prompt: "A bilingual meeting in English and Mandarin. Preserve language switches, names and numbers.",
+					prompt: "A bilingual meeting in English and Mandarin. Preserve language switches, names and numbers." +
+						(hints ? " The speakers may discuss Holy Word for Morning Revival in a church meeting." : ""),
+					...(hints && { keywords: hints.keywords }),
 				},
 				turn_detection: null,
 			} },
@@ -43,7 +46,7 @@ function untranslatedSuffix(transcript, sent) {
 	return index === prefix.length ? "" : null
 }
 
-function liveTranslation(lang, key, signal, send, finish) {
+function liveTranslation(lang, key, signal, send, finish, hints) {
 	let pending = ""
 	let first = 0
 	let next = 0
@@ -75,7 +78,9 @@ function liveTranslation(lang, key, signal, send, finish) {
 		next = Date.now() + 2000
 		try {
 			const timeout = AbortSignal.any([signal, AbortSignal.timeout(12_000)])
-			const text = await translate(phrase, lang, key, { signal: timeout, live: true })
+			const text = await translate(phrase, lang, key, {
+				signal: timeout, live: true, terms: hints?.forPhrase(phrase),
+			})
 			if (text && !signal.aborted) send({ type: "caption", text })
 			translating = false
 			if (pending || complete) schedule()
@@ -190,7 +195,7 @@ export function streamCaptions(key, authorize) {
 		if (!protocol.languages.includes(lang) || typeof token !== "string" || !/^[a-f0-9-]{36}$/i.test(token)) {
 			return finish("invalid_request")
 		}
-		const result = await authorize(token)
+		const result = await authorize(token, mode)
 		if (signal.aborted) return
 		if (result.error) return finish(result.error)
 		const remaining = result.expiresAt - Date.now()
@@ -211,8 +216,9 @@ export function streamCaptions(key, authorize) {
 		provider.addEventListener("close", () => {
 			if (phase !== "translating") fail()
 		})
-		if (protocol === modes.live) transcribe = liveTranslation(lang, key, signal, send, finish)
-		upstream({ type: "session.update", session: protocol.configure(lang) })
+		const hints = liveHints(result.hwmrPairs)
+		if (protocol === modes.live) transcribe = liveTranslation(lang, key, signal, send, finish, hints)
+		upstream({ type: "session.update", session: protocol.configure(lang, hints) })
 		let renewing = false
 		budget = setInterval(async () => {
 			if (renewing) return fail()

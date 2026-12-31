@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers"
 import { caption, LANGUAGES, MAX_WAV_BYTES } from "./server/caption.mjs"
+import { selectedHwmrPairs } from "./server/hwmr.mjs"
 import { streamCaptions } from "./server/stream.mjs"
 import { glossaryProblem } from "./site/glossary.mjs"
 
@@ -26,9 +27,12 @@ export class Meeting extends DurableObject {
 			);
 			CREATE INDEX IF NOT EXISTS expiration ON access(expiresAt)
 		`)
-		const columns = this.sql.exec("PRAGMA table_info(access)")
-		if (![...columns].some(column => column.name === "glossary")) {
+		const columns = new Set([...this.sql.exec("PRAGMA table_info(access)")].map(column => column.name))
+		if (!columns.has("glossary")) {
 			this.sql.exec("ALTER TABLE access ADD COLUMN glossary TEXT")
+		}
+		if (!columns.has("codeId")) {
+			this.sql.exec("ALTER TABLE access ADD COLUMN codeId TEXT")
 		}
 	}
 
@@ -48,14 +52,14 @@ export class Meeting extends DurableObject {
 		}
 	}
 
-	async #session(role, expiresAt) {
+	async #session(role, expiresAt, codeId = null) {
 		const token = crypto.randomUUID()
 		const id = role + ":" + (await digest(token)).toHex()
-		this.sql.exec("INSERT INTO access (id, expiresAt) VALUES (?, ?)", id, expiresAt)
+		this.sql.exec("INSERT INTO access (id, expiresAt, codeId) VALUES (?, ?, ?)", id, expiresAt, codeId)
 		return { token, expiresAt, serverTime: Date.now() }
 	}
 
-	async authorize(path, client, credential, glossary) {
+	async authorize(path, client, credential, { glossary, mode } = {}) {
 		const now = Date.now()
 		this.sql.exec("DELETE FROM access WHERE expiresAt <= ?", now)
 
@@ -68,21 +72,29 @@ export class Meeting extends DurableObject {
 		if (path === "/api/join") {
 			const limited = this.#throttle(["join", 120], ["join:" + client, 60])
 			if (limited) return limited
-			const [code] = this.sql.exec("SELECT expiresAt, glossary FROM access WHERE id = ?", "code:" + credential)
+			const codeId = "code:" + credential
+			const [code] = this.sql.exec("SELECT expiresAt, glossary FROM access WHERE id = ?", codeId)
 			if (!code) return unauthorized
-			const member = await this.#session("member", code.expiresAt)
+			const member = await this.#session("member", code.expiresAt, code.glossary ? codeId : null)
 			if (code.glossary) member.glossary = JSON.parse(code.glossary)
 			return member
 		}
 
 		const member = path === "/api/captions" || path === "/api/stream"
 		const id = (member ? "member:" : "admin:") + credential
-		const [session] = this.sql.exec("SELECT expiresAt FROM access WHERE id = ?", id)
+		const [session] = this.sql.exec("SELECT expiresAt, codeId FROM access WHERE id = ?", id)
 		if (!session) return unauthorized
 		if (member) {
-			return this.#throttle(
+			const limited = this.#throttle(
 				[id, 30], ["captions", 360], ["daily", this.env.DAILY_CAPTION_LIMIT, 24 * hour],
-			) ?? session
+			)
+			if (limited) return limited
+			const { expiresAt, codeId } = session
+			if (mode !== "live" || !codeId) return { expiresAt }
+			const [code] = this.sql.exec("SELECT glossary FROM access WHERE id = ?", codeId)
+			return code?.glossary
+				? { expiresAt, hwmrPairs: selectedHwmrPairs(JSON.parse(code.glossary)) }
+				: { expiresAt }
 		}
 		if (path === "/api/admin/logout") {
 			this.sql.exec("DELETE FROM access WHERE id = ?", id)
@@ -126,7 +138,7 @@ async function readBody(request, limit) {
 	return bytes.buffer.slice(0, size)
 }
 
-async function authorize(request, env, path, body, token) {
+async function authorize(request, env, path, body, token, mode) {
 	const meeting = env.MEETING.getByName("church")
 	if (contentTypes.get(path) === "application/json" || (path === "/api/admin/codes" && body.byteLength)) {
 		let data
@@ -139,7 +151,7 @@ async function authorize(request, env, path, body, token) {
 			if (!data || typeof data !== "object" || Array.isArray(data)) return invalid
 			const { glossary = [], ...extra } = data
 			if (Object.keys(extra).length || glossaryProblem(glossary)) return invalid
-			return meeting.authorize(path, null, (await digest(token)).toHex(), glossary)
+			return meeting.authorize(path, null, (await digest(token)).toHex(), { glossary })
 		}
 		const client = (await digest(request.headers.get("CF-Connecting-IP") || "local")).toHex()
 		if (path === "/api/admin/login") {
@@ -152,7 +164,7 @@ async function authorize(request, env, path, body, token) {
 			: null
 		return meeting.authorize(path, client, code)
 	}
-	return meeting.authorize(path, null, (await digest(token)).toHex())
+	return meeting.authorize(path, null, (await digest(token)).toHex(), { mode })
 }
 
 export default {
@@ -189,7 +201,7 @@ export default {
 
 			if (stream) {
 				if (url.search || request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return json(invalid, 400)
-				return streamCaptions(key, token => authorize(request, env, path, null, token))
+				return streamCaptions(key, (token, mode) => authorize(request, env, path, null, token, mode))
 			}
 			const token = request.headers.get("Authorization")?.match(/^Bearer ([a-f0-9-]{36})$/i)?.[1]
 			if (expected !== "application/json" && !token) return json(unauthorized, 401)
