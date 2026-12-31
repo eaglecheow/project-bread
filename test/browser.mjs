@@ -241,6 +241,7 @@ test("admin shares one code, two listeners join, live captions are text only and
 
 test("listeners choose a mode for one meeting, stream captions and release the mic on Stop or cancellation", async t => {
 	const requests = []
+	let liveDelta
 	let hold = false
 	let fail = false
 	const url = await serve(t, async request => {
@@ -264,7 +265,7 @@ test("listeners choose a mode for one meeting, stream captions and release the m
 				for (const delta of ["好。", " 再", "见。"]) send({ type: "session.output_transcript.delta", delta })
 				send({ type: "session.closed" })
 			} else if (event.type === "input_audio_buffer.commit") {
-				send({ type: transcription + "completed", item_id: "1", transcript: "Hello everyone." })
+				send({ type: transcription + "completed", item_id: "1", transcript: "他们说，Hello everyone.请进。干杯。" })
 			} else if (!sent) {
 				sent = true
 				assert.equal(Buffer.from(event.audio, "base64").length, 9600)
@@ -272,7 +273,8 @@ test("listeners choose a mode for one meeting, stream captions and release the m
 					send({ type: "session.output_audio.delta", delta: "private" })
 					for (const delta of ["<b>", "你"]) send({ type: "session.output_transcript.delta", delta })
 				} else {
-					send({ type: transcription + "delta", item_id: "1", delta: "Hello everyone." })
+					liveDelta = delta => send({ type: transcription + "delta", item_id: "1", delta })
+					liveDelta("他们说，")
 				}
 			}
 		})
@@ -342,10 +344,22 @@ test("listeners choose a mode for one meeting, stream captions and release the m
 	await mode.selectOption("live")
 	assert.equal(await lang.inputValue(), "zh-Hant")
 	await button(page, "Start microphone").click()
-	await page.getByText("大家好。", { exact: true }).waitFor()
+	await page.getByText("他們說，", { exact: true }).waitFor()
+	liveDelta("Hello everyone.")
+	await page.getByText("他們說，大家好。", { exact: true }).waitFor()
+	liveDelta("请")
+	await page.getByText("請", { exact: true }).waitFor()
+	liveDelta("进")
+	await page.getByText("請進", { exact: true }).waitFor()
+	liveDelta("。")
+	await page.getByText("請進。", { exact: true }).waitFor()
+	liveDelta("干")
+	await page.getByText("幹", { exact: true }).waitFor()
+	liveDelta("杯")
+	await page.getByText("乾杯", { exact: true }).waitFor()
 	await stop.click()
 	await button(page, "Start microphone").waitFor()
-	assert.deepEqual(await lines.allTextContents(), ["<b>你好。", "再见。", "大家好。"])
+	assert.deepEqual(await lines.allTextContents(), ["<b>你好。", "再见。", "他們說，大家好。", "請進。", "乾杯。"])
 	assert.equal(await lines.last().getAttribute("lang"), "zh-Hant")
 	assert.equal(requests.length, 3)
 	hold = true

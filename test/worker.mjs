@@ -1,4 +1,5 @@
-import { globSync, readFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
+import { buildSync } from "esbuild"
 import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 
 const config = JSON.parse(readFileSync("wrangler.jsonc", "utf8"))
@@ -6,9 +7,12 @@ const durableObjects = Object.fromEntries((config.durable_objects?.bindings ?? [
 	({ name, class_name }) => [name, { className: class_name, useSQLite: true }],
 ))
 
+const bundle = buildSync({
+	entryPoints: [config.main], bundle: true, write: false, format: "esm", external: ["cloudflare:*"],
+}).outputFiles[0].text
+
 export function workerOptions({ bindings, outboundService, now, https = false }) {
-	const modules = [config.main, "site/glossary.mjs", "site/hwmr.mjs", ...globSync("server/*.mjs")]
-		.map(path => ({ type: "ESModule", path }))
+	const modules = [{ type: "ESModule", path: config.main, contents: bundle }]
 	if (now !== undefined) {
 		modules.unshift({
 			type: "ESModule",

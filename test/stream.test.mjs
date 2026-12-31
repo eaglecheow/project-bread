@@ -17,7 +17,8 @@ async function service(t, respond, bindings = {}) {
 		calls.push(call)
 		if (request.method === "POST") {
 			call.body = await request.json()
-			return Response.json({ choices: [{ message: { content: "译文" } }] })
+			const content = call.body.response_format ? JSON.stringify({ text: "Translation" }) : "译文"
+			return Response.json({ choices: [{ message: { content } }] })
 		}
 		const [client, socket] = Object.values(new WebSocketPair())
 		socket.accept()
@@ -121,7 +122,7 @@ test("Realtime Translate forwards exact PCM, returns only text and drains throug
 	await calls[0].closed
 })
 
-test("live transcription translates phrases before Stop and only the remaining words at completion", options, async t => {
+test("live transcription translates a mixed phrase, then converts the remaining Chinese at Stop", options, async t => {
 	const { open, calls } = await service(t, ({ type }, send) => {
 		const base = "conversation.item.input_audio_transcription."
 		if (type === "input_audio_buffer.append") {
@@ -134,11 +135,11 @@ test("live transcription translates phrases before Stop and only the remaining w
 	const { socket, read } = await open({ mode: "live", lang: "zh-Hant" })
 	assert.deepEqual(await read(), { type: "ready" })
 	socket.send(frame)
-	assert.deepEqual(await read(), { type: "caption", text: "译文" })
+	assert.deepEqual(await read(), { type: "caption", text: "譯文" })
 	socket.send("stop")
-	assert.deepEqual(await read(), { type: "caption", text: "译文" })
+	assert.deepEqual(await read(), { type: "delta", text: "九點見。" })
 	assert.deepEqual(await read(), { type: "done" })
-	const [live, first, final] = calls
+	const [live, first] = calls
 	assert.equal(live.url, "https://api.openai.com/v1/realtime?intent=transcription")
 	assert.equal(live.messages[0].session.type, "transcription")
 	const { input } = live.messages[0].session.audio
@@ -149,17 +150,14 @@ test("live transcription translates phrases before Stop and only the remaining w
 	assert.equal(input.transcription.keywords, undefined)
 	assert.doesNotMatch(input.transcription.prompt, /church|Morning Revival/)
 	assert.equal(first.body.messages[1].content, "Good morning大家好。")
-	assert.equal(final.body.messages[1].content, "九点见。")
-	assert.equal(calls.length, 3)
-	for (const { url, auth, body } of [first, final]) {
-		assert.equal(url, "https://api.openai.com/v1/chat/completions")
-		assert.equal(auth, "Bearer " + key)
-		assert.equal(body.model, "gpt-6-luna")
-		assert.equal(body.reasoning_effort, "none")
-		assert.equal(body.temperature, undefined)
-		assert.equal(body.store, false)
-		assert.match(body.messages[0].content, /Traditional Chinese/)
-	}
+	assert.equal(calls.length, 2)
+	assert.equal(first.url, "https://api.openai.com/v1/chat/completions")
+	assert.equal(first.auth, "Bearer " + key)
+	assert.equal(first.body.model, "gpt-6-luna")
+	assert.equal(first.body.reasoning_effort, "none")
+	assert.equal(first.body.temperature, undefined)
+	assert.equal(first.body.store, false)
+	assert.match(first.body.messages[0].content, /Traditional Chinese/)
 })
 
 test("live uses the full preset for recognition and only matching pairs for each translation", options, async t => {
