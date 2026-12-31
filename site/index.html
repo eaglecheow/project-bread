@@ -8,6 +8,7 @@
 	<title>Bread</title>
 	<link rel="icon" href="./icon.svg" type="image/svg+xml">
 	<link rel="stylesheet" href="./style.css">
+	<link rel="stylesheet" href="./terminology.css">
 	<script type="module" src="./app.mjs"></script>
 </head>
 <body>
@@ -32,6 +33,9 @@
 		</symbol>
 		<symbol id="stop" viewBox="0 0 24 24">
 			<rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor" stroke="none"/>
+		</symbol>
+		<symbol id="book" viewBox="0 0 24 24">
+			<path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14"/>
 		</symbol>
 		<symbol id="copy" viewBox="0 0 24 24">
 			<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 4H6a2 2 0 0 0-2 2v10"/>
@@ -60,6 +64,7 @@
 				<span data-copy="adminLogin">Admin login</span>
 			</button>
 			<button type="button" class="outline" id="back-to-join" hidden data-copy="backToJoin">Back to join</button>
+			<button type="button" class="outline" id="close-terminology" hidden></button>
 			<button type="button" class="outline" id="sign-out" hidden data-copy="signOut">Sign out</button>
 			<button type="button" class="outline" id="leave-meeting" hidden data-copy="leaveMeeting">Leave meeting</button>
 		</nav>
@@ -88,6 +93,10 @@
 				<svg class="icon" aria-hidden="true"><use href="#mic-off"/></svg>
 				<span data-copy="lobbyPrivacy">Your microphone stays off until you start.</span>
 			</p>
+			<a class="library-link" href="#terminology">
+				<svg class="icon" aria-hidden="true"><use href="#book"/></svg>
+				<span data-copy="library">Terminology Library</span>
+			</a>
 		</section>
 
 		<section id="login-view" class="lobby secondary" aria-labelledby="login-heading" hidden>
@@ -130,6 +139,10 @@
 						<output id="glossary-count" for="glossary-en glossary-zh glossary-en-zh">0 / 300 pairs</output>
 					</div>
 					<p id="glossary-hwmr-help" data-copy="glossaryHwmrHelp">Includes 203 bilingual terms and 49 caption corrections from Holy Word for Morning Revival. Your entries take priority.</p>
+					<a class="library-link" href="#terminology">
+						<svg class="icon" aria-hidden="true"><use href="#book"/></svg>
+						<span data-copy="library">Terminology Library</span>
+					</a>
 					<p id="glossary-error" class="error" role="alert"></p>
 					<label class="field-label" for="glossary-en" data-copy="glossaryEnglish">English captions</label>
 					<textarea class="field" id="glossary-en" lang="en" data-glossary-lang="en" rows="4" placeholder="triune god = Triune God" autocomplete="off" spellcheck="false" aria-describedby="glossary-help glossary-privacy glossary-error"></textarea>
@@ -142,6 +155,76 @@
 				</details>
 				<button type="button" class="primary" id="create-code" data-copy="createCode">Generate code</button>
 				<p id="admin-error" class="error" role="alert"></p>
+			</div>
+		</section>
+
+		<section id="terminology-view" aria-labelledby="terminology-heading" hidden>
+			<div class="library-hero">
+				<div class="library-wrap">
+					<h1 id="terminology-heading" tabindex="-1" data-copy="libraryHeading">HWMR terminology</h1>
+					<p data-copy="libraryIntro">Look up the wording in Holy Word for Morning Revival and choose glossary entries for your next meeting.</p>
+					<dl class="library-stats">
+						<div><dt data-copy="volumes">Volumes</dt><dd id="volume-total"></dd></div>
+						<div><dt data-copy="pdfPages">PDF pages</dt><dd id="page-total"></dd></div>
+						<div><dt data-copy="bilingualPairs">Bilingual pairs</dt><dd id="term-total"></dd></div>
+					</dl>
+					<span id="library-years"></span>
+				</div>
+			</div>
+			<div class="library-wrap">
+				<p id="library-loading" role="status" data-copy="libraryLoading">Loading terminology…</p>
+				<div id="library-content" hidden>
+					<nav id="library-tabs" data-label="library" aria-label="Terminology Library">
+						<button data-panel="finder" data-copy="finder">Term finder</button>
+						<button data-panel="selection" data-copy="selection">Meeting glossary</button>
+						<button data-panel="sources" data-copy="sources">Source PDFs</button>
+					</nav>
+					<h2 id="library-title"></h2>
+					<p id="library-note"></p>
+					<div id="selection-tools" hidden>
+						<div class="selection-actions">
+							<strong role="status" id="selection-count"></strong>
+							<button id="selection-reset"></button>
+							<button id="selection-clear" data-copy="clear">Clear</button>
+							<button class="primary" id="add-selection" data-copy="addSelection" hidden>Add selected to draft</button>
+						</div>
+						<div class="selection-actions">
+							<button class="outline" data-field="en-zh"></button>
+							<button class="outline" data-field="en"></button>
+							<button class="outline" data-field="zh"></button>
+						</div>
+						<p id="selection-message" role="status"></p>
+						<textarea class="field" id="selection-manual" data-label="selectedEntries" aria-label="Selected glossary entries" rows="5" readonly hidden></textarea>
+					</div>
+					<div class="library-filters">
+						<input class="field" id="library-search" type="search" autocomplete="off">
+						<select class="field" id="library-topic" data-label="topic" aria-label="Topic"></select>
+						<select class="field" id="library-year" data-label="year" aria-label="Year"></select>
+						<select class="field" id="library-preset" data-label="entrySet" aria-label="Which entries" hidden>
+							<option value="" data-copy="allEntries">All entries</option>
+							<option value="optional" data-copy="optionalOnly">Optional corrections</option>
+							<option value="preset" data-copy="presetOnly">Preset only</option>
+							<option value="chosen" data-copy="chosenOnly">Selected only</option>
+						</select>
+						<select class="field" id="library-field" data-label="glossaryField" aria-label="Glossary field" hidden>
+							<option value="" data-copy="allFields">All fields</option>
+							<option value="en-zh" data-copy="glossaryBilingual">Bilingual terms</option>
+							<option value="en" data-copy="glossaryEnglish">English captions</option>
+							<option value="zh" data-copy="glossaryChinese">Chinese captions</option>
+						</select>
+					</div>
+					<p id="library-count" role="status"></p>
+					<table id="library-table" aria-labelledby="library-title">
+						<thead></thead>
+						<tbody></tbody>
+					</table>
+					<p id="library-empty" data-copy="noMatches" hidden>No matches. Try a different filter.</p>
+					<details class="library-help">
+						<summary data-copy="countsHelp">How to read the counts</summary>
+						<p data-copy="countsNote">A bilingual pair counts when both phrases appear on the same PDF page, even in different sentences or longer phrases. Page references show the first match in each volume. Caption counts refer to the preferred wording. The proposed corrections are suggestions.</p>
+						<p data-copy="sourcesNote">The index lists one volume per event. Open your own PDF to read the passage. Page 1 is the cover. Text recovered from font data or by optical character recognition (OCR) may contain errors.</p>
+					</details>
+				</div>
 			</div>
 		</section>
 
