@@ -50,6 +50,7 @@ export function liveTranslation(lang, key, signal, send, finish, hints) {
 	let next = 0
 	let started = false
 	let appendPunctuation = false
+	let previous
 	let rawTail = ""
 	let shownTail = []
 	let translating = false
@@ -126,8 +127,9 @@ export function liveTranslation(lang, key, signal, send, finish, hints) {
 				const timeout = AbortSignal.any([signal, AbortSignal.timeout(12_000)])
 				const source = phrase.trim()
 				text = await translate(source, lang, key, {
-					signal: timeout, live: true, terms: hints?.forPhrase(source),
+					signal: timeout, live: true, terms: hints?.forPhrase(source), previous,
 				})
+				if (lang === "en") previous = text ? { phrase: source.slice(-240), text: text.slice(-320) } : undefined
 				translating = false
 			}
 			if (text && !signal.aborted) {

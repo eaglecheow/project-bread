@@ -86,17 +86,42 @@ function translationPrompt(lang, terms) {
 	].join(" ")
 }
 
-export async function translate(transcript, lang, key, { signal, live = false, terms }) {
+const captionFormat = {
+	type: "json_schema",
+	json_schema: {
+		name: "meeting_caption",
+		strict: true,
+		schema: {
+			type: "object",
+			properties: { text: { type: "string" } },
+			required: ["text"],
+			additionalProperties: false,
+		},
+	},
+}
+
+export async function translate(transcript, lang, key, { signal, live = false, terms, previous }) {
+	const englishLive = live && lang === "en"
+	let prompt = translationPrompt(lang, terms)
+	if (englishLive) {
+		prompt += " Return only the translation of the last fragment in the text field. Use the previous exchange only to resolve references. Do not repeat earlier words or complete unfinished thoughts."
+	}
+	const messages = [{ role: "system", content: prompt }]
+	if (englishLive && previous) {
+		messages.push(
+			{ role: "user", content: previous.phrase },
+			{ role: "assistant", content: JSON.stringify({ text: previous.text }) },
+		)
+	}
+	messages.push({ role: "user", content: transcript })
 	const translation = await providerJson("chat/completions", {
 		headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
 		body: JSON.stringify({
 			...(live ? { model: "gpt-6-luna", reasoning_effort: "none" } : { model: "gpt-4.1-mini", temperature: 0 }),
 			store: false,
-			max_completion_tokens: 200,
-			messages: [
-				{ role: "system", content: translationPrompt(lang, terms) },
-				{ role: "user", content: transcript },
-			],
+			max_completion_tokens: englishLive ? 240 : 200,
+			...(englishLive && { response_format: captionFormat }),
+			messages,
 		}),
 		signal,
 	})
@@ -104,7 +129,8 @@ export async function translate(transcript, lang, key, { signal, live = false, t
 	if ((choice.finish_reason && choice.finish_reason !== "stop") || choice.message.refusal) {
 		throw new Error()
 	}
-	return choice.message.content.trim()
+	const { content } = choice.message
+	return (englishLive ? JSON.parse(content).text : content).trim()
 }
 
 export async function caption(audio, lang, key) {

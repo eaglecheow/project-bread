@@ -53,8 +53,10 @@ async function open(t, lang = "en") {
 	t.mock.method(globalThis, "Response", class {})
 	t.mock.method(globalThis, "fetch", async (url, options) => {
 		if (!url.endsWith("/chat/completions")) return { webSocket: provider }
-		const { content } = JSON.parse(options.body).messages.at(-1)
-		translations.push(content)
+		const body = JSON.parse(options.body)
+		const source = body.messages.at(-1).content
+		translations.push(source)
+		const content = body.response_format ? JSON.stringify({ text: source }) : source
 		return { ok: true, json: async () => ({ choices: [{ message: { content } }] }) }
 	})
 

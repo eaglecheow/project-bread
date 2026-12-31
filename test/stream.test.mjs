@@ -17,7 +17,8 @@ async function service(t, respond, bindings = {}) {
 		calls.push(call)
 		if (request.method === "POST") {
 			call.body = await request.json()
-			return Response.json({ choices: [{ message: { content: "译文" } }] })
+			const content = call.body.response_format ? JSON.stringify({ text: "Translation" }) : "译文"
+			return Response.json({ choices: [{ message: { content } }] })
 		}
 		const [client, socket] = Object.values(new WebSocketPair())
 		socket.accept()
