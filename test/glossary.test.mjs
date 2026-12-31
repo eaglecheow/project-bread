@@ -61,6 +61,21 @@ test("HWMR corrects additional church terms across split captions", () => {
 	assert.deepEqual(zh("会，也谈到圣灵。"), ["他教会我们认识七个召会、召会的立场与召会聚会，也谈到圣灵。"])
 })
 
+test("HWMR corrects Lord Jesus and Lord Jesus Christ across split captions", () => {
+	const en = captions("en", hwmrGlossary)
+	assert.deepEqual(en("They spoke of the lord jesus"), ["They spoke of the Lord Jesus"])
+	assert.deepEqual(en(" christ, prayed to the lord jesus, and read overlord jesus and lord jesusa."), [
+		"They spoke of the Lord Jesus Christ, prayed to the Lord Jesus, and read overlord jesus and lord jesusa.",
+	])
+})
+
+test("HWMR corrects 基督身体的建造 across split captions", () => {
+	const zh = captions("zh", hwmrGlossary)
+	zh("他教会我们认识基督的身体，也谈到基督的身")
+	zh("体的建")
+	assert.deepEqual(zh("造和房屋的建造。"), ["他教会我们认识基督的身体，也谈到基督身体的建造和房屋的建造。"])
+})
+
 test("a partial match can change as new letters arrive, without replacing the result again", () => {
 	const send = captions("en")
 	assert.deepEqual(send("holy"), ["Holy"])

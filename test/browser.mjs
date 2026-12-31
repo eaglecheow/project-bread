@@ -524,8 +524,8 @@ test("a host adds and edits HWMR terms without replacing their glossary draft", 
 	assert.equal(await page.getByLabel("中文字幕", { exact: true }).inputValue(), "")
 	await page.getByLabel("界面语言").selectOption("en")
 
-	const draftEn = "  BODY OF CHRIST   =>   Christ’s Body  \n\nkept = Host term \n"
-	const draftZh = "圣林 → 圣灵\nBODY OF CHRIST = 基督的身体"
+	const draftEn = "  BODY OF CHRIST   =>   Christ’s Body  \n\n"
+	const draftZh = "BODY OF CHRIST = 基督的身体"
 	await en.fill(draftEn)
 	await zh.fill(draftZh)
 	await add.click()
@@ -544,6 +544,9 @@ test("a host adds and edits HWMR terms without replacing their glossary draft", 
 	assert.equal(await zh.inputValue(), withTermsZh)
 	assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
 
+	await en.fill(edited.replace("divine trinity = Divine Trinity", "kept = Host term"))
+	await zh.fill(withTermsZh.replace("诸天的国 = 诸天之国", "圣林 → 圣灵"))
+
 	const save = Promise.withResolvers()
 	await page.route("**/api/admin/codes", async route => {
 		await save.promise
@@ -559,7 +562,7 @@ test("a host adds and edits HWMR terms without replacing their glossary draft", 
 	} finally {
 		save.resolve()
 	}
-	await page.getByText(`${hwmrGlossary.length + 3} glossary pairs saved`, { exact: true }).waitFor()
+	await page.getByText("50 glossary pairs saved", { exact: true }).waitFor()
 	await button(page, "Copy code").click()
 	const code = await page.evaluate(() => navigator.clipboard.readText())
 	await button(page, "Sign out").click()
@@ -567,13 +570,17 @@ test("a host adds and edits HWMR terms without replacing their glossary draft", 
 	const joining = page.waitForResponse("**/api/join")
 	await button(page, "Join meeting").click()
 	const { glossary } = await (await joining).json()
+	assert.equal(glossary.length, 50)
 	for (const entry of [
 		{ lang: "en", from: "BODY OF CHRIST", to: "Christ’s Body" },
 		{ lang: "en", from: "triune god", to: "The Triune God" },
 		{ lang: "en", from: "lord jesus christ", to: "Lord Jesus Christ" },
+		{ lang: "en", from: "lord jesus", to: "Lord Jesus" },
+		{ lang: "en", from: "kept", to: "Host term" },
 		{ lang: "zh", from: "圣林", to: "圣灵" },
 		{ lang: "zh", from: "BODY OF CHRIST", to: "基督的身体" },
 		{ lang: "zh", from: "教会的立场", to: "召会的立场" },
+		{ lang: "zh", from: "基督的身体的建造", to: "基督身体的建造" },
 	]) {
 		assert.deepEqual(glossary.find(pair => pair.lang === entry.lang && pair.from === entry.from), entry)
 	}
