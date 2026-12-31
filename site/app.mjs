@@ -611,8 +611,17 @@ function appendDelta(line, text, language, correction) {
 	const previous = line?.textContent ?? ""
 	const follow = followsCaptions()
 	const { from, to } = correction ?? {}
-	if (typeof from === "string" && from && typeof to === "string" && previous.endsWith(from)) {
-		line.firstChild.replaceData(previous.length - from.length, from.length, to)
+	if (line && typeof from === "string" && from && typeof to === "string") {
+		if (previous.endsWith(from)) {
+			line.firstChild.replaceData(previous.length - from.length, from.length, to)
+		} else if (language.startsWith("zh-") && from.endsWith(previous)) {
+			const earlier = line.previousElementSibling
+			const prefix = from.slice(0, from.length - previous.length)
+			if (earlier?.lang === language && earlier.textContent.endsWith(prefix)) {
+				earlier.firstChild.deleteData(earlier.textContent.length - prefix.length, prefix.length)
+				line.firstChild.replaceData(0, previous.length, to)
+			}
+		}
 	}
 	const newSentence = /[.!?。！？]["”’」』]*\s*$/u.test(previous) && /[\p{L}\p{N}]/u.test(text)
 	const decimal = /\d\.$/.test(previous) && /^\d/.test(text)

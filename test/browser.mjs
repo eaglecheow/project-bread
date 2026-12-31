@@ -387,6 +387,65 @@ test("listeners choose a mode for one meeting, stream captions and release the m
 	for (const socket of sockets) assert.match(socket, /^wss:\/\/127\.0\.0\.1:\d+\/api\/stream$/)
 })
 
+test("Live applies saved HWMR corrections to translated and direct Traditional Chinese captions", async t => {
+	let delta
+	const lead = "甲".repeat(237)
+	const prompts = []
+	const url = await serve(t, async request => {
+		if (request.method === "POST") {
+			prompts.push((await request.json()).messages[0].content)
+			return Response.json({ choices: [{ message: { content: "教会生活。" } }] })
+		}
+		const [client, socket] = Object.values(new WebSocketPair())
+		socket.accept()
+		const send = event => socket.send(JSON.stringify(event))
+		const base = "conversation.item.input_audio_transcription."
+		socket.addEventListener("message", ({ data }) => {
+			const { type } = JSON.parse(data)
+			if (type === "session.update") send({ type: "session.updated" })
+			if (type === "input_audio_buffer.append" && !delta) {
+				delta = text => send({ type: base + "delta", item_id: "1", delta: text })
+				delta("Church life.")
+			}
+			if (type === "input_audio_buffer.commit") {
+				send({ type: base + "completed", item_id: "1", transcript: "Church life.神的经济。" + lead + "三位一体的上帝。" })
+			}
+		})
+		return new Upgrade(null, { status: 101, webSocket: client })
+	})
+	const page = await open(await launchBrowser(t), url, 320)
+	await button(page, "Admin login").click()
+	await page.getByLabel("Admin password").fill("test-admin")
+	await button(page, "Sign in").click()
+	await page.getByText("Meeting glossary (optional)").click()
+	await button(page, "Add HWMR terms").click()
+	await button(page, "Generate code").click()
+	await button(page, "Copy code").click()
+	const code = await page.evaluate(() => navigator.clipboard.readText())
+	await button(page, "Sign out").click()
+	await accessCode(page).fill(code)
+	await button(page, "Join meeting").click()
+	await page.getByLabel("Caption mode").selectOption("live")
+	await page.getByLabel("Caption language").selectOption("zh-Hant")
+	await button(page, "Start microphone").click()
+	const lines = page.getByRole("log").locator("p")
+	assert.equal(await lines.first().textContent(), "召會生活。")
+	delta("神的经")
+	await page.getByText("神的經", { exact: true }).waitFor()
+	delta("济。")
+	await page.getByText("神的經綸。", { exact: true }).waitFor()
+	delta(lead + "三位一")
+	await page.getByText(lead + "三位一", { exact: true }).waitFor()
+	delta("体的上")
+	await page.getByText("體的上", { exact: true }).waitFor()
+	delta("帝。")
+	await button(page, "Stop microphone").click()
+	await button(page, "Start microphone").waitFor()
+	assert.equal((await lines.allTextContents()).join(""), "召會生活。神的經綸。" + lead + "三一神。")
+	assert.equal(prompts.length, 1)
+	assert.match(prompts[0], /church life = 召会生活/)
+})
+
 test("a host pastes corrections for one code and listeners see only their Realtime language", async t => {
 	const url = await serve(t, () => {
 		const [client, socket] = Object.values(new WebSocketPair())

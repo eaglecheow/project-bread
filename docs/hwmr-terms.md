@@ -4,7 +4,7 @@ Use these translations to check sermon vocabulary. The tables cite PDF pages, co
 
 In Bread, choose **Add HWMR terms** in the [meeting glossary](../README.md#use-the-meeting-glossary). The [preset](../site/hwmr.mjs) contains 203 bilingual pairs, 22 English corrections, and 27 Chinese corrections. Each bilingual pair counts once toward the 300-pair limit.
 
-**Live + translate** sends OpenAI the saved bilingual pairs that exactly match the preset to guide recognition and translation. Custom entries and caption corrections apply only to Realtime Translate.
+**Live + translate** uses the entries you save that exactly match the preset. Bread sends OpenAI bilingual terms for speech recognition and translation. Bread applies the saved preset corrections to English, Simplified Chinese and Traditional Chinese captions, including Mandarin speech that needs no translation. Custom entries, edited pairs and the 20 optional corrections outside the preset apply only to Realtime Translate.
 
 In **Realtime Translate**, **Bilingual terms** uses `English = 简体中文`. When a caption contains a term in the other language, Bread can supply its equivalent. For example, `church life = 召会生活` works in either direction. Some phrases have more than one equivalent. Both 神长子 and 神的长子 appear for “firstborn Son of God”. Bread keeps the English phrase in Chinese captions when both alternatives are present. To choose one, remove the other line or enter a correction in **Chinese captions**.
 

@@ -21,7 +21,7 @@ Each listener starts in **Standard**. To change modes or switch languages while 
 | Mode | How captions arrive | Languages |
 | --- | --- | --- |
 | Standard | Bread transcribes and translates short clips after pauses or every six seconds of continuous speech. | English, Simplified Chinese, Traditional Chinese, Bahasa Melayu |
-| Live + translate | OpenAI transcribes a continuous stream. Bread sends each new phrase for translation with any matching HWMR terms. | Same as Standard |
+| Live + translate | OpenAI transcribes a continuous stream. Bread translates each phrase with matching HWMR terms and applies saved preset corrections. Mandarin speech can go straight to Chinese captions. | Same as Standard |
 | Realtime Translate | OpenAI translates the stream directly. The text appears as it arrives. | English, Chinese without a script choice, Bahasa Melayu |
 
 Both streaming modes send audio during pauses. Stop the microphone during breaks to avoid paying for silence. Realtime Translate also produces translated audio. The Worker discards that audio and sends only text to the browser.
@@ -43,7 +43,13 @@ Open **Terminology Library** on the join screen. You can bookmark the page at `#
 
 Anyone with the code can read the pairs. Leave out private notes.
 
-**Live + translate** uses saved bilingual pairs that exactly match the built-in HWMR list. At the start of each stream, Bread sends OpenAI the distinct English and Chinese phrases as speech recognition keywords. For each translation, Bread sends only the pairs that match that part of the transcript. For example, if the speaker says “church life”, the translator gets `church life = 召会生活`. If several translations match, the model can use the sentence to choose. These hints work with all four caption languages, but they cannot guarantee the wording.
+**Live + translate** uses only the entries you save that exactly match the HWMR preset.
+
+- **Speech recognition** uses the English and Chinese phrases in your saved bilingual pairs as keywords.
+- **Translation** uses the church meeting context and the pairs that match the current phrase. For example, “church life” supplies `church life = 召会生活`. The model can choose between alternatives by context. These hints work with all four caption languages.
+- **Caption corrections** apply in Bread after translation and when Mandarin speech goes straight to Chinese captions. For example, `life giving spirit` becomes `life-giving Spirit`. Chinese captions show `召会生活` or `召會生活` in the selected script. Corrections leave Bahasa Melayu unchanged.
+
+To skip a correction, remove it before you generate the code. Custom entries, edited pairs and optional corrections outside the preset apply only to Realtime Translate.
 
 **Realtime Translate** applies the glossary in the browser to English and Chinese captions. It leaves the audio and Bahasa Melayu captions unchanged. **Standard** ignores the glossary.
 
