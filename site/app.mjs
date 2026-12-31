@@ -31,6 +31,7 @@ const maxQueuedUploads = 4
 const requestTimeout = 22_000
 
 const views = {
+	terminology: { section: byId("terminology-view"), action: byId("close-terminology") },
 	join: { section: byId("join-view"), action: byId("open-admin") },
 	login: { section: byId("login-view"), action: byId("back-to-join") },
 	admin: { section: byId("admin-view"), action: byId("sign-out") },
@@ -61,6 +62,7 @@ const micLabels = {
 let dictionary = strings.en
 let pendingAuth = null
 let session = null
+let library
 
 function setCopy(node, key) {
 	node.dataset.copy = key
@@ -79,15 +81,20 @@ function setAuthBusy(form, busy) {
 }
 
 function showView(name, focus = true) {
+	if (name !== "terminology" && location.hash === "#terminology") {
+		history.replaceState(null, "", location.pathname + location.search)
+	}
+	const keepCode = name === "terminology" || (focus && name === "join" && !views.terminology.section.hidden)
 	pendingAuth?.abort()
 	pendingAuth = null
 	for (const form of Object.values(authentication)) {
-		form.input.value = ""
+		if (!keepCode || form.input !== accessCode) form.input.value = ""
 		setFieldError(form)
 		setAuthBusy(form, false)
 	}
 	renderCodeInput()
 	document.body.dataset.view = name
+	document.title = name === "terminology" ? dictionary.library + " · Bread" : "Bread"
 	for (const [view, { section, action }] of Object.entries(views)) {
 		section.hidden = view !== name
 		action.hidden = view !== name
@@ -172,6 +179,10 @@ interfaceSelect.addEventListener("change", () => {
 	}
 	renderCodeResult()
 	renderGlossaryCount()
+	if (!views.terminology.section.hidden) {
+		document.title = dictionary.library + " · Bread"
+		library?.renderLibrary(dictionary)
+	}
 })
 
 class ApiError extends Error {
@@ -382,13 +393,14 @@ function readGlossary() {
 	field.setSelectionRange(start, end)
 }
 
-addHwmr.addEventListener("click", () => {
+function addTerms(terms) {
 	const entries = readGlossary()
 	if (!entries) return
 	const sources = new Set(entries.map(glossarySourceKey))
-	const missing = hwmrGlossary.filter(entry => !sources.has(glossarySourceKey(entry)))
-	if (entries.length + missing.length > maxGlossaryPairs) {
-		setCopy(byId("glossary-error"), "glossaryHwmrLimit")
+	const missing = terms.filter(entry => !sources.has(glossarySourceKey(entry)))
+	const problem = glossaryProblem([...entries, ...missing])
+	if (problem) {
+		setCopy(byId("glossary-error"), problem.error === "glossaryLimit" ? "glossaryHwmrLimit" : problem.error)
 		return
 	}
 	for (const field of glossaryFields) {
@@ -398,7 +410,47 @@ addHwmr.addEventListener("click", () => {
 		field.value += separator + lines.join("\n")
 	}
 	renderGlossaryCount()
+}
+
+addHwmr.addEventListener("click", () => addTerms(hwmrGlossary))
+
+function returnFromLibrary() {
+	history.pushState(null, "", location.pathname + location.search)
+	showView(session?.kind ?? "join")
+}
+
+async function routeLibrary() {
+	if (location.hash !== "#terminology") {
+		if (!views.terminology.section.hidden) showView(session?.kind ?? "join")
+		return
+	}
+	if (session?.kind === "meeting" || addHwmr.disabled) {
+		history.replaceState(null, "", location.pathname + location.search)
+		return
+	}
+	showView("terminology")
+	setCopy(views.terminology.action, session ? "backToAdmin" : "backToJoin")
+	byId("add-selection").hidden = !session
+	setCopy(byId("library-loading"), "libraryLoading")
+	try {
+		library ??= await import("./terminology.mjs")
+	} catch {
+		setCopy(byId("library-loading"), "libraryError")
+		return
+	}
+	if (!views.terminology.section.hidden) library.renderLibrary(dictionary)
+}
+
+views.terminology.action.addEventListener("click", returnFromLibrary)
+byId("add-selection").addEventListener("click", () => {
+	if (session?.kind !== "admin" || !checkSession(session) || addHwmr.disabled) return
+	returnFromLibrary()
+	glossary.open = true
+	addTerms(library.selectedEntries())
+	if (!glossary.contains(document.activeElement)) addHwmr.focus()
 })
+window.addEventListener("hashchange", routeLibrary)
+void routeLibrary()
 
 function showUnconfirmedGlossary(current) {
 	current.code = null

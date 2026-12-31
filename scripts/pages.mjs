@@ -3,6 +3,7 @@ import { join, relative, sep } from "node:path"
 
 const publicFiles = [
 	"app.mjs", "glossary.mjs", "hwmr.mjs", "microphone.mjs", "pcm-worklet.mjs", "strings.mjs", "style.css", "icon.svg",
+	"terminology.mjs", "terminology.css", "hwmr-sources.mjs",
 	"assets/pasture.png", "assets/dm-sans.woff2", "assets/dm-sans-license.txt",
 	"assets/fraunces.woff2", "assets/fraunces-license.txt",
 ]

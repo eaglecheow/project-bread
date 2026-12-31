@@ -26,10 +26,18 @@ Each listener starts in **Standard**. To change modes or switch languages while 
 
 Both streaming modes send audio during pauses. Stop the microphone during breaks to avoid paying for silence. Realtime Translate also produces translated audio. The Worker discards that audio and sends only text to the browser.
 
+### Look up HWMR terms
+
+Open **Terminology Library** on the join screen. You can bookmark the page at `#terminology` and search without signing in.
+
+- In **Term finder**, search in English or Simplified Chinese. Choose a topic or year. Select a page number to see the first match in each volume.
+- In **Source PDFs**, look up a filename and its ZIP archive. Open your own PDF to read the passage. Count the cover as page 1.
+- In **Meeting glossary**, keep the preset or choose **Clear** and select individual entries. You can also choose from 20 optional caption corrections. Copy each group into its matching glossary field.
+
 ### Correct church terms in Realtime Translate
 
 1. Sign in as a host and open the [Realtime Translate glossary](docs/glossary.png) before generating a code.
-2. Choose **Add HWMR terms**. An empty glossary gets all [203 English and Simplified Chinese terms](docs/hwmr-terms.md) and 49 caption corrections. That leaves room for 48 more entries.
+2. Choose **Add HWMR terms**. An empty glossary gets all [203 English and Simplified Chinese terms](docs/hwmr-terms.md) and 49 caption corrections. That leaves room for 48 more entries. To choose a subset instead, open **Terminology Library**, select **Meeting glossary**, and choose **Clear**. Select the entries you want and choose **Add selected to draft**.
 3. Review the three fields below. Use one pair per line. You can paste two tab-separated columns. Each phrase can have up to 64 characters. The three fields share a limit of 300 pairs.
 4. Choose **Generate code**. With the full preset, check for **252 glossary pairs saved** before you share the code. Each new code starts with an empty editor.
 
