@@ -2,11 +2,15 @@
 
 Use these translations to check sermon vocabulary. The tables cite PDF pages, counting the cover as page 1. The wording can vary with the sentence. For example, the books use both 基督的身体 on its own and 基督身体 in 基督身体的实际.
 
-In Bread, choose **Add HWMR terms** to review the [suggested caption corrections](../site/hwmr.mjs). Each suggestion changes a possible caption to the published wording in the same language. For example, `教会生活 = 召会生活` keeps the verb in `教会我们` intact. The captions on the left are suggested variants. Check them against a live sample before a meeting. Some terms below are for reference only.
+In Bread, choose **Add HWMR terms** in the [Realtime Translate glossary](../README.md#correct-church-terms-in-realtime-translate). The [preset](../site/hwmr.mjs) contains 203 bilingual pairs, 22 English corrections, and 27 Chinese corrections. Each bilingual pair counts once toward the 300-pair limit.
+
+**Bilingual terms** uses `English = 简体中文`. When a caption contains a term in the other language, Bread can supply its equivalent. For example, `church life = 召会生活` works in either direction. Some phrases have more than one equivalent. Both 神长子 and 神的长子 appear for “firstborn Son of God”. Bread keeps the English phrase in Chinese captions when both alternatives are present. To choose one, remove the other line or enter a correction in **Chinese captions**.
+
+**English captions** and **Chinese captions** use `caption text = preferred wording`. For example, `教会生活 = 召会生活` keeps the verb in `教会我们` intact. The captions on the left are suggested variants. Check them against a live sample before a meeting.
 
 ## Recurring terms in 104 HWMR volumes
 
-The [bilingual vocabulary table](hwmr-vocabulary.tsv) lists 203 phrase pairs, their coverage by year, and an example PDF page for each pair. Use it to check wording. Bread applies only the corrections that the host saves with the meeting code.
+The [bilingual vocabulary table](hwmr-vocabulary.tsv) lists all 203 pairs, their coverage by year, and an example PDF page for each pair. Bread applies only the entries the host saves with the meeting code.
 
 | English | 简体中文 | Volumes out of 104 | Years out of 16 | Example PDF page |
 | --- | --- | ---: | ---: | --- |
@@ -37,7 +41,7 @@ Keep specific phrases in the editor. The readings distinguish *the Spirit of rea
 
 ### Optional corrections for a meeting
 
-The preset has 49 pairs. To add more than one of these lines, remove enough preset lines to stay within 50. Paste each line into its matching language field. The counts below refer to the preferred wording on the right in that language alone. Straight and curly apostrophes count together in the analysis. Bread matches them separately.
+The full preset leaves 48 slots. All 20 optional corrections below fit alongside it. Paste each line into its matching caption field. The counts below refer to the preferred wording on the right in that language alone. Straight and curly apostrophes count together in the analysis. The caption fields treat them separately.
 
 | English captions | Volumes out of 104 | Example PDF page |
 | --- | ---: | --- |

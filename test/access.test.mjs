@@ -130,15 +130,41 @@ test("invalid glossaries never issue a code", async t => {
 		null, {}, [null], [1], [{ ...entry, lang: "ms" }], [{ ...entry, to: " " }],
 		[{ ...entry, from: 123 }], [{ ...entry, from: "line\nbreak" }], [{ ...entry, to: "真".repeat(65) }],
 		[{ ...entry, notes: "private" }], [entry, { ...entry, from: "Holy Sprite" }],
-		Array.from({ length: 51 }, (_, i) => ({ ...entry, from: String(i) })),
+		[{ lang: "en-zh", from: "Holy Spirit", to: "Spirit" }],
+		["Holy Spirit", "holy spirit"].map(from => ({ lang: "en-zh", from, to: "圣灵" })),
 	]) {
 		assert.deepEqual(await post("admin/codes", { token, body: { glossary }, status: 400 }), { error: "invalid_request" })
 	}
 	await post("admin/codes", { token, body: "{", status: 400 })
-	await post("admin/codes", { token, body: "X".repeat(33_000), status: 413 })
+	const oversized = new ReadableStream({
+		start(controller) {
+			controller.enqueue(new Uint8Array(192 * 1024 + 1))
+			controller.close()
+		},
+	})
+	await post("admin/codes", { token, body: oversized, headers: { "Content-Type": "application/json" }, status: 413 })
 	await post("admin/codes", { token, body: "{}", headers: { "Content-Type": "text/plain" }, status: 415 })
 	const plain = await post("admin/codes", { token, body: { glossary: [] } })
 	assert.deepEqual(Object.keys(plain).sort(), ["code", "expiresAt"])
+})
+
+test("a code can carry 300 pairs with 64 Unicode characters per phrase", async t => {
+	const { post, login, join } = service(t)
+	const { token } = await login()
+	const glossary = Array.from({ length: 300 }, (_, index) => ({
+		lang: ["en-zh", "en", "zh"][index % 3],
+		from: "a" + "𐞀".repeat(60) + String(index).padStart(3, "0"),
+		to: "𠀀".repeat(64),
+	}))
+	const body = JSON.stringify({ glossary })
+	assert.ok(Buffer.byteLength(body) > 150_000)
+	const issued = await post("admin/codes", { token, body })
+	assert.equal(issued.glossaryCount, 300)
+	assert.deepEqual((await join(issued.code)).glossary, glossary)
+	const extra = { lang: "en-zh", from: "Spirit", to: "灵" }
+	assert.deepEqual(await post("admin/codes", { token, body: { glossary: [...glossary, extra] }, status: 400 }), {
+		error: "invalid_request",
+	})
 })
 
 test("members and admins have separate permissions and sign out only revokes this admin", async t => {

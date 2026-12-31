@@ -124,14 +124,20 @@
 				</div>
 				<details id="glossary">
 					<summary data-copy="glossary">Realtime Translate glossary (optional)</summary>
-					<p id="glossary-help" data-copy="glossaryHelp">For the next code, enter one pair per line. Use caption text = preferred wording. Up to 50 pairs, 64 characters per phrase.</p>
-					<button type="button" class="outline" id="add-hwmr" data-copy="addHwmr" aria-describedby="glossary-hwmr-help">Add HWMR terms</button>
-					<p id="glossary-hwmr-help" data-copy="glossaryHwmrHelp">Review or edit suggestions from Holy Word for Morning Revival. Your entries take priority.</p>
+					<p id="glossary-help" data-copy="glossaryHelp">Enter one pair per line for the next code. Use caption text = preferred wording for corrections. Up to 300 pairs total, 64 characters per phrase.</p>
+					<div class="glossary-actions">
+						<button type="button" class="outline" id="add-hwmr" data-copy="addHwmr" aria-describedby="glossary-hwmr-help">Add HWMR terms</button>
+						<output id="glossary-count" for="glossary-en glossary-zh glossary-en-zh">0 / 300 pairs</output>
+					</div>
+					<p id="glossary-hwmr-help" data-copy="glossaryHwmrHelp">Includes 203 bilingual terms and 49 caption corrections from Holy Word for Morning Revival. Your entries take priority.</p>
 					<p id="glossary-error" class="error" role="alert"></p>
 					<label class="field-label" for="glossary-en" data-copy="glossaryEnglish">English captions</label>
-					<textarea class="field" id="glossary-en" lang="en" rows="4" placeholder="triune god = Triune God" autocomplete="off" spellcheck="false" aria-describedby="glossary-help glossary-privacy glossary-error"></textarea>
+					<textarea class="field" id="glossary-en" lang="en" data-glossary-lang="en" rows="4" placeholder="triune god = Triune God" autocomplete="off" spellcheck="false" aria-describedby="glossary-help glossary-privacy glossary-error"></textarea>
 					<label class="field-label" for="glossary-zh" data-copy="glossaryChinese">Chinese captions</label>
-					<textarea class="field" id="glossary-zh" lang="zh" rows="4" placeholder="教会生活 = 召会生活" autocomplete="off" spellcheck="false" aria-describedby="glossary-help glossary-privacy glossary-error"></textarea>
+					<textarea class="field" id="glossary-zh" lang="zh" data-glossary-lang="zh" rows="4" placeholder="教会生活 = 召会生活" autocomplete="off" spellcheck="false" aria-describedby="glossary-help glossary-privacy glossary-error"></textarea>
+					<label class="field-label" for="glossary-en-zh" data-copy="glossaryBilingual">Bilingual terms</label>
+					<p id="glossary-bilingual-help" data-copy="glossaryBilingualHelp">Use English = Simplified Chinese. Bread translates terms left in the other language. If several translations match, Bread keeps the original text. Keep one pair to choose a translation.</p>
+					<textarea class="field" id="glossary-en-zh" data-glossary-lang="en-zh" rows="4" placeholder="Holy Spirit = 圣灵" autocomplete="off" spellcheck="false" aria-describedby="glossary-bilingual-help glossary-help glossary-privacy glossary-error"></textarea>
 					<p id="glossary-privacy" data-copy="glossaryPrivacy">Anyone with this code can read the pairs. Leave out private notes. Bread never sends the glossary to OpenAI.</p>
 				</details>
 				<button type="button" class="primary" id="create-code" data-copy="createCode">Generate code</button>

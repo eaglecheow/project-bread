@@ -5,6 +5,7 @@ import { glossaryProblem } from "./site/glossary.mjs"
 
 const minute = 60_000
 const hour = 60 * minute
+const maxCodeBodyBytes = 192 * 1024
 const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 const invalid = { error: "invalid_request" }
 const unauthorized = { error: "unauthorized" }
@@ -198,7 +199,7 @@ export default {
 			if (expected && type !== expected) return json({ error: "unsupported_media_type" }, 415)
 			if (audio && !Object.hasOwn(LANGUAGES, lang)) return json(invalid, 400)
 			const issue = path === "/api/admin/codes"
-			const body = await readBody(request, audio ? MAX_WAV_BYTES : issue ? 32_768 : 1024)
+			const body = await readBody(request, audio ? MAX_WAV_BYTES : issue ? maxCodeBodyBytes : 1024)
 			if (!body) return json({ error: "too_large" }, 413)
 			if (issue && body.byteLength && type !== "application/json") return json({ error: "unsupported_media_type" }, 415)
 			const result = await authorize(request, env, path, body, token)

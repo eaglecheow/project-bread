@@ -358,7 +358,17 @@ p { margin: 0; }
 
 #glossary summary { cursor: pointer; font-weight: 600; }
 #glossary p:not(.error) { margin-top: 10px; color: var(--muted); font-size: 14px; }
-#add-hwmr { margin-top: 12px; max-width: 100%; white-space: normal; }
+.glossary-actions {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 12px;
+	margin-top: 12px;
+}
+
+#glossary-count { color: var(--muted); font-size: 14px; }
+#add-hwmr { max-width: 100%; white-space: normal; }
+#glossary-bilingual-help { margin-bottom: 6px; }
 #glossary label { margin-top: 12px; }
 #glossary textarea { display: block; resize: vertical; }
 #glossary textarea[aria-invalid] { border-color: var(--error); }
