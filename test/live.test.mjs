@@ -289,3 +289,16 @@ test("Chinese skips a late mark already supplied by the translator", async t => 
 	await advance(0)
 	assert.deepEqual(messages, [{ type: "caption", text: "大家好！" }, "done"])
 })
+
+test("a short English introduction waits for the addressee before a language switch", async t => {
+	const { delta, calls, advance, stop } = stream(t, "en")
+	delta("Welcome back,")
+	await advance(1100)
+	assert.deepEqual(calls, [])
+	delta(" colleagues,")
+	await advance(350)
+	assert.deepEqual(calls, ["Welcome back, colleagues,"])
+	stop("Welcome back, colleagues, 我们开始。")
+	await advance(0)
+	assert.deepEqual(calls, ["Welcome back, colleagues,", "我们开始。"])
+})

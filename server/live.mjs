@@ -106,7 +106,8 @@ export function liveTranslation(lang, key, signal, send, finish, hints) {
 			due = Math.min(first + 450, due)
 		} else {
 			const continuation = lang === "en" && started
-			if (continuation && !sentence && !substantial(pending, 10)) due = Math.max(next, due) + 800
+			const shortOpening = lang === "en" && !started && !boundary && /\p{Script=Latin}[,，]\s*$/u.test(pending)
+			if (shortOpening || (continuation && !sentence && !substantial(pending, 10))) due = Math.max(next, due) + 800
 			due = Math.max(next, Math.min(first + (continuation ? 4000 : 3200), due))
 		}
 		timer = setTimeout(() => flush(boundary || pending.length, direct), complete ? 0 : Math.max(0, due - Date.now()))
