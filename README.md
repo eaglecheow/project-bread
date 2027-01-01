@@ -26,6 +26,8 @@ Each listener starts in **Standard**. To change modes or switch languages while 
 
 Both streaming modes send audio during pauses. Stop the microphone during breaks to avoid paying for silence. Realtime Translate also produces translated audio. The Worker discards that audio and sends only text to the browser.
 
+For English captions, Standard and Live + translate give the models examples of Malaysian Mandarin mixed with English and Malay. These built-in hints cover local names, food, and church vocabulary. For example, 交通 can mean “fellowship” between believers or “traffic” on the road. Live + translate can also update an English caption when the final transcript corrects the speaker’s words. Realtime Translate uses a separate model.
+
 ### Look up HWMR terms
 
 Open **Terminology Library** on the join screen. You can bookmark the page at `#terminology` and search without signing in.
@@ -81,6 +83,8 @@ Open [http://127.0.0.1:8787](http://127.0.0.1:8787). Use that exact address so i
 ## Deploy
 
 GitHub Pages serves the static files. The Cloudflare Worker validates the password, enforces deadlines and usage limits, and calls OpenAI. Its SQLite-backed Durable Object keeps access state across Worker restarts. A static site alone cannot protect the API key.
+
+Live transcript corrections need both the updated Worker and the updated Pages client. Reload older tabs before you join. An older client appends the corrected line and leaves the earlier text on screen.
 
 For the 300-pair glossary, update the Worker before you publish the client. Older Workers reject bilingual entries and lists over 50 pairs. Listeners who joined before the Worker update must rejoin to use HWMR hints in Live + translate.
 
@@ -143,6 +147,8 @@ The tests use simulated audio, a local Workers runtime and intercepted provider 
 
 For an **optional paid check of Standard**, set `OPENAI_API_KEY_TEST` in your shell and run `npm run check:live`. The script sends one synthetic English and Mandarin clip for each target language. It checks both parts of “Good morning, everyone. 今天我们一起学习。” The fixture was synthesized with eSpeak NG. It contains no meeting audio and stays outside the Pages build.
 
-To compare all three modes locally, join a test meeting and select **Bahasa Melayu**. Start the microphone, wait for **Listening**, then play the [same sample](test/fixtures/english-mandarin.wav) near the microphone. Stop and wait for the last words. Repeat with the next mode. Check for a greeting and the meaning “Today we learn together.” A short sample cannot predict performance in a noisy meeting. Each trial uses your OpenAI account.
+For an **optional paid Malaysian Mandarin check**, set the same test key and run `npm run check:malaysia`. Standard transcribes and translates [a synthetic recording](test/fixtures/malaysian-mandarin.wav) of “等下去嘛嘛档打包两包 nasi lemak，可以吗？” The recording uses an AI-generated voice and contains no meeting audio. The script also sends six short transcripts to each English translation model. It checks local terms, numbers, questions, and the different meanings of 交通 in church and on the road. It does not open a Live audio stream.
+
+To compare all three modes locally, join a test meeting and select **Bahasa Melayu**. Start the microphone, wait for **Listening**, then play the [English and Mandarin greeting](test/fixtures/english-mandarin.wav) near the microphone. Stop and wait for the last words. Repeat with the next mode. Check for a greeting and the meaning “Today we learn together.” A short sample cannot predict performance in a noisy meeting. Each trial uses your OpenAI account.
 
 Bread bundles [DM Sans](site/assets/dm-sans-license.txt) and [Fraunces](site/assets/fraunces-license.txt) under the SIL Open Font License.
