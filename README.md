@@ -26,7 +26,9 @@ Each listener starts in **Standard**. To change modes or switch languages while 
 
 Both streaming modes send audio during pauses. Stop the microphone during breaks to avoid paying for silence. Realtime Translate also produces translated audio. The Worker discards that audio and sends only text to the browser.
 
-For English captions, Standard and Live + translate give the models examples of Malaysian Mandarin mixed with English and Malay. These built-in hints cover local names, food, and church vocabulary. For example, 交通 can mean “fellowship” between believers or “traffic” on the road. Live + translate can also update an English caption when the final transcript corrects the speaker’s words. Realtime Translate uses a separate model.
+For English captions, Standard and Live + translate use examples of Malaysian Mandarin mixed with English and Malay. They also use up to two recent captions to interpret the next phrase. For example, after a discussion about a church meeting, 交通 can mean “fellowship”. On a drive to Johor Bahru it can mean “traffic”.
+
+In the last second of a six-second clip, Standard can send the clip after 120 ms of quiet. Live + translate waits briefly for endings such as 可以吗 before it translates a request. If the final transcript changes a statement to a question or corrects a time, Live updates the caption in place. Realtime Translate uses a separate model.
 
 ### Look up HWMR terms
 
@@ -84,7 +86,7 @@ Open [http://127.0.0.1:8787](http://127.0.0.1:8787). Use that exact address so i
 
 GitHub Pages serves the static files. The Cloudflare Worker validates the password, enforces deadlines and usage limits, and calls OpenAI. Its SQLite-backed Durable Object keeps access state across Worker restarts. A static site alone cannot protect the API key.
 
-Live transcript corrections need both the updated Worker and the updated Pages client. Reload older tabs before you join. An older client appends the corrected line and leaves the earlier text on screen.
+Deploy the Worker before you publish the Pages client. Older Workers reject Standard clips that include recent captions. The updated Worker still accepts audio alone. Reload older tabs before you join so Live can replace a corrected line in place.
 
 For the 300-pair glossary, update the Worker before you publish the client. Older Workers reject bilingual entries and lists over 50 pairs. Listeners who joined before the Worker update must rejoin to use HWMR hints in Live + translate.
 
@@ -117,7 +119,8 @@ To inspect the static output locally, run `BREAD_API_ORIGIN=https://project-brea
 
 ## Privacy, cost and limits
 
-- Bread holds session tokens, the meeting glossary and the latest 120 captions in tab memory. It keeps no audio or caption history on its own server. The Worker stores each code’s optional glossary as plain text alongside the hashed code. It also stores hashes of tokens and client addresses, expiry times and counters for authentication and rate limits. It discards expired records on subsequent access.
+- Bread holds session tokens, the meeting glossary and the latest 120 captions in tab memory. It does not save audio or captions to a database. The Worker stores each code’s optional glossary as plain text alongside the hashed code. It also stores hashes of tokens and client addresses, expiry times and counters for authentication and rate limits. It discards expired records on subsequent access.
+- For English, Bread can send OpenAI the last two captions from the same microphone run, up to 30 seconds old. Standard sends up to 320 characters of each English caption with the next clip. Live + translate also sends up to 240 characters of the corresponding transcript per caption. This adds input tokens. Changing the target language or restarting the microphone clears the context, even if earlier captions remain on screen.
 - Each active listener uses the project’s API quota. The Worker sends audio to OpenAI. Standard and Live + translate also send transcripts for translation. Only Live + translate sends matching built-in HWMR terms to OpenAI. Custom pairs, edited pairs, and caption corrections stay in Bread. Glossary hints add input tokens to translation requests. Review [OpenAI’s data controls](https://platform.openai.com/docs/guides/your-data) before using Bread with sensitive conversations. Automated captions can contain errors.
 - Standard accepts mono, 16 kHz, 16-bit PCM WAV clips up to eight seconds. The Worker rejects malformed clips and skips digital silence.
 - Streaming modes send continuous 24 kHz mono PCM16 audio, including silence, in 200 ms frames through the Worker’s `/api/stream` WebSocket. Silence can incur charges. Each stream ends after 55 minutes, when access expires, or after eight seconds without frames. Start again to continue if your meeting is still active. Stop allows up to 12 seconds for final captions. Leaving cancels the stream.
@@ -147,7 +150,7 @@ The tests use simulated audio, a local Workers runtime and intercepted provider 
 
 For an **optional paid check of Standard**, set `OPENAI_API_KEY_TEST` in your shell and run `npm run check:live`. The script sends one synthetic English and Mandarin clip for each target language. It checks both parts of “Good morning, everyone. 今天我们一起学习。” The fixture was synthesized with eSpeak NG. It contains no meeting audio and stays outside the Pages build.
 
-For an **optional paid Malaysian Mandarin check**, set the same test key and run `npm run check:malaysia`. Standard transcribes and translates [a synthetic recording](test/fixtures/malaysian-mandarin.wav) of “等下去嘛嘛档打包两包 nasi lemak，可以吗？” The recording uses an AI-generated voice and contains no meeting audio. The script also sends six short transcripts to each English translation model. It checks local terms, numbers, questions, and the different meanings of 交通 in church and on the road. It does not open a Live audio stream.
+For an **optional paid Malaysian Mandarin check**, set the same test key and run `npm run check:malaysia`. Standard transcribes and translates [a synthetic recording](test/fixtures/malaysian-mandarin.wav) of “等下去嘛嘛档打包两包 nasi lemak，可以吗？” The recording uses an AI-generated voice and contains no meeting audio. The script sends six standalone transcripts and three short exchanges to each English translation model. It checks local terms, numbers, and questions. It asks “刚才的交通怎么样？” after a church discussion and after a drive, with a brief “Okay” in between. It also checks that an explicit traffic report takes priority over the earlier church discussion. It does not open a Live audio stream.
 
 To compare all three modes locally, join a test meeting and select **Bahasa Melayu**. Start the microphone, wait for **Listening**, then play the [English and Mandarin greeting](test/fixtures/english-mandarin.wav) near the microphone. Stop and wait for the last words. Repeat with the next mode. Check for a greeting and the meaning “Today we learn together.” A short sample cannot predict performance in a noisy meeting. Each trial uses your OpenAI account.
 

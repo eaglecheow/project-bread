@@ -15,6 +15,21 @@ const examples = [
 	["我有一个负担，要在召会聚会中申言。", [/burden/i, /church/i, /prophesy/i]],
 ]
 
+const church = {
+	phrase: "聚会后，弟兄姊妹分成小组。",
+	text: "After the church meeting, the brothers and sisters split into small groups.",
+}
+const drive = {
+	phrase: "刚才我们开车进新山，正好是高峰时间。",
+	text: "We just drove into Johor Bahru at rush hour.",
+}
+const question = "刚才的交通怎么样？"
+const conversations = [
+	[church, question, [/fellowship/i, /\?/], /traffic/i],
+	[drive, question, [/traffic/i, /\?/], /fellowship/i],
+	[church, "新山回家的路上交通很塞。", [/traffic/i, /Johor Bahru/i], /fellowship/i],
+]
+
 function check(label, text, expected, unexpected) {
 	console.log(label, text)
 	for (const term of expected) assert.match(text, term)
@@ -26,8 +41,14 @@ const audio = sample.buffer.slice(sample.byteOffset, sample.byteOffset + sample.
 check("Standard audio", await caption(audio, "en", key), takeaway)
 
 for (const live of [false, true]) {
+	const mode = live ? "Live" : "Standard"
 	for (const [input, expected, unexpected] of examples) {
 		const text = await translate(input, "en", key, { live, signal: AbortSignal.timeout(15_000) })
-		check((live ? "Live" : "Standard") + " text " + input, text, expected, unexpected)
+		check(mode + " text " + input, text, expected, unexpected)
+	}
+	for (const [topic, input, expected, unexpected] of conversations) {
+		const context = [topic, { phrase: "好的。", text: "Okay." }]
+		const answer = await translate(input, "en", key, { live, context, signal: AbortSignal.timeout(15_000) })
+		check(mode + " after " + topic.phrase + " " + input, answer, expected, unexpected)
 	}
 }

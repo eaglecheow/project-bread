@@ -5,6 +5,7 @@ const POST_ROLL = RATE * 0.12
 const PAUSE = RATE * 0.45
 const MIN_INTERVAL = RATE * 2.5
 const MAX_LENGTH = RATE * 6
+const LAST_SECOND = MAX_LENGTH - RATE
 const VOICE_POWER = 0.008 ** 2
 const WAV_TAGS = [[0, "RIFF"], [8, "WAVEfmt "], [36, "data"]]
 
@@ -103,7 +104,8 @@ class PcmWorklet extends PcmInput {
 		this.frameLength = 0
 		this.framePower = 0
 
-		if (this.length === MAX_LENGTH) {
+		const shortPause = this.voiceEnd && this.length - this.voiceEnd >= POST_ROLL
+		if (this.length === MAX_LENGTH || (this.length >= LAST_SECOND && shortPause)) {
 			this.emit(this.length)
 			this.length = 0
 			return

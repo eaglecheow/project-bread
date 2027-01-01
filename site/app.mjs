@@ -1,4 +1,5 @@
 import { startMicrophone } from "./microphone.mjs"
+import { exchange, recent } from "./caption-context.mjs"
 import { glossaryProblem, glossarySourceKey, maxGlossaryPairs, realtimeCorrections } from "./glossary.mjs"
 import { hwmrGlossary } from "./hwmr.mjs"
 import { strings } from "./strings.mjs"
@@ -193,15 +194,18 @@ class ApiError extends Error {
 	}
 }
 
-async function post(path, { signal, token, data, audio, keepalive } = {}) {
+async function post(path, { signal, token, data, audio, context, keepalive } = {}) {
 	const headers = {}
 	let body
 	if (token) headers.Authorization = `Bearer ${token}`
 	if (data) {
 		headers["Content-Type"] = "application/json"
 		body = JSON.stringify(data)
-	}
-	if (audio) {
+	} else if (context?.length) {
+		body = new FormData()
+		body.set("audio", new Blob([audio], { type: "audio/wav" }), "meeting.wav")
+		for (const { text } of context) body.append("context", text)
+	} else if (audio) {
 		headers["Content-Type"] = "audio/wav"
 		body = audio
 	}
@@ -727,14 +731,20 @@ function connectStream(run) {
 async function sendCaptions(run) {
 	try {
 		while (isCapturing(run) && run.queue.length) {
-			const { audio, language } = run.queue.shift()
+			const { audio, target, at } = run.queue.shift()
+			const { language } = target
+			const context = run.target === target ? recent(target.history) : []
 			const result = await post(`/api/captions?lang=${encodeURIComponent(language)}`, {
-				token: run.session.token, signal: run.controller.signal, audio,
+				token: run.session.token, signal: run.controller.signal, audio, context,
 			})
 			if (!isCapturing(run)) return
 			if (typeof result?.text !== "string") throw new ApiError(502)
 			const text = result.text.trim()
-			if (text) addCaption(text, language)
+			if (!text) continue
+			addCaption(text, language)
+			if (language === "en" && run.target === target) {
+				target.history = recent([...context, exchange(text, at)])
+			}
 		}
 	} catch (error) {
 		if (!isCapturing(run)) return
@@ -756,7 +766,7 @@ function queueAudio(run, audio) {
 		endCapture(run, "backlog")
 		return
 	}
-	run.queue.push({ audio, language: captionLanguage.value })
+	run.queue.push({ audio, target: run.target, at: Date.now() })
 	run.sending ??= sendCaptions(run)
 }
 
@@ -786,6 +796,13 @@ async function beginCapture(current) {
 		mode: captionMode.value, language: captionLanguage.value,
 	}
 	current.capture = run
+	if (run.mode === "standard") {
+		function selectTarget() {
+			run.target = { language: captionLanguage.value, history: [] }
+		}
+		selectTarget()
+		captionLanguage.addEventListener("change", selectTarget, { signal: run.controller.signal })
+	}
 	setMicPhase(run.phase)
 	try {
 		run.handle = await startMicrophone({

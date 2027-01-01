@@ -1,4 +1,5 @@
 import { Converter } from "opencc-js"
+import { exchange, recent } from "../site/caption-context.mjs"
 import { translate } from "./caption.mjs"
 import { liveCorrections } from "./hwmr.mjs"
 
@@ -14,78 +15,140 @@ function substantial(text, minimum = 5) {
 }
 
 const abbreviation = /\b(?:[A-Z]|Mr|Mrs|Ms|Dr|Prof|Rev|Sr|Jr)\.\s*$/u
+const unfinished = /(?:然后|然後|还有|還有|但是|所以|因为|因為|如果|可以?|\b(?:and|or|but|then|because|dan|atau|tapi))[,，]?\s*$/iu
+const sentenceEnd = /[.!?。！？]["'”’」』)）]*\s*$/u
+const question = /[?？][.!?。！？]*["'”’」』)）]*\s*$/u
+const questionEnding = /^[\s,，]*(?:可以\s*)?[吗嗎]\s*(?:[?？]|$)/u
+const mandarinEnding = /^[\s,，]*(?:(?:(?:可以|[对對好行])\s*)?[吗嗎]|[了啦咯呢吧])\s*(?:[.!?。！？]["'”’」』)）]*\s*|$)/u
+const weakComma = /[,，]\s*$/u
+const han = /\p{Script=Han}/u
+const maxEndingDelay = 5000
+const maxPendingLength = 1024
 
-function englishBoundary(text) {
+function clauseBoundary(text, english, batch) {
 	let end = 0
+	let sentence = 0
 	for (const mark of text.matchAll(/[.!?。！？,，;；:：、]+["'”’」』)）]*\s*/gu)) {
-		if (/^[.,:，：]/.test(mark[0]) && /\p{N}/u.test(text[mark.index - 1])) {
-			if (mark.index + 1 === text.length || /\p{N}/u.test(text[mark.index + 1])) continue
+		if (/^[.,:，：]/u.test(mark[0]) && /\p{N}/u.test(text[mark.index - 1])) {
+			if (/\p{N}/u.test(text[mark.index + 1])) continue
+			if (mark.index + 1 === text.length && !(english && /\d[:：]\d{2}\.$/u.test(text))) continue
 		}
-		if (mark[0].startsWith(".") && abbreviation.test(text.slice(0, mark.index + 1))) continue
+		if (mark[0].startsWith(".")) {
+			const head = text.slice(0, mark.index + 1)
+			if (abbreviation.test(head) || (english && /\b(?:[a-z]|etc|vs)\.$/iu.test(head))) continue
+		}
 		end = mark.index + mark[0].length
+		if (english && sentenceEnd.test(mark[0])) {
+			sentence = end
+			if (!batch || mandarinEnding.test(text.slice(end))) break
+		}
 	}
-	return end && substantial(text.slice(0, end)) ? end : 0
+	if (sentence) return { end: sentence, sentence: true }
+	if (english && /[吗嗎]\s*$/u.test(text)) return { end: text.length, sentence: true }
+	return { end: end && substantial(text.slice(0, end)) ? end : 0, sentence: false }
 }
 
 const words = /\p{N}+(?:[.:：,]\p{N}+)*|[\p{Script=Latin}\p{M}]+|\p{L}/gu
-const questionEnding = /^[\s,，]*(?:可以\s*)?[吗嗎]\s*(?:[?？]|$)/u
 
-function untranslatedSuffix(transcript, sent, revisable = false) {
-	if (!sent) return transcript
+function matchPhrase(transcript, source, lang) {
+	if (!source) return { tail: transcript }
 	transcript = transcript.trimStart()
-	sent = sent.trimStart()
-	const exact = transcript.startsWith(sent)
-	if (!revisable && exact) return transcript.slice(sent.length)
-	const tokens = revisable ? words : /[\p{L}\p{M}\p{N}]/gu
-	const prefix = sent.match(tokens) ?? []
+	source = source.trimStart()
+	const exact = transcript.startsWith(source)
+	if (!lang && exact) return { tail: transcript.slice(source.length) }
+	const tokens = lang ? words : /[\p{L}\p{M}\p{N}]/gu
+	const prefix = [...source.matchAll(tokens)]
+	let questionChanged = false
 	let index = 0
 	let end = 0
 	for (const match of transcript.matchAll(tokens)) {
 		if (index === prefix.length) {
-			if (revisable && end && questionEnding.test(transcript.slice(end))) return null
-			return transcript.slice(exact ? sent.length : match.index)
+			if (lang === "en" && end && han.test(source)) {
+				const ending = mandarinEnding.exec(transcript.slice(end))?.[0]
+				if (ending) return result(end + ending.length, true)
+			} else if (lang && end && questionEnding.test(transcript.slice(end))) return
+			if (lang !== "en") return result(exact ? source.length : match.index)
+			const cut = exact ? source.length : end
+			const punctuation = transcript.slice(cut, match.index).match(/^\s*[.!?。！？,，;；:：、]+[”’」』)）]*/u)
+			return result(cut + (punctuation?.[0].length ?? 0))
 		}
-		if (match[0].toLowerCase() !== prefix[index++].toLowerCase()) return null
+		const token = prefix[index]
+		if (match[0].toLowerCase() !== token[0].toLowerCase()) return
+		if (lang === "en" && !exact && index) {
+			const previous = prefix[index - 1]
+			const before = source.slice(previous.index + previous[0].length, token.index)
+			const after = transcript.slice(end, match.index)
+			if (sentenceEnd.test(after) && !sentenceEnd.test(before) && mandarinEnding.test(transcript.slice(match.index))) {
+				return result(match.index, true)
+			}
+			if (question.test(before) !== question.test(after)) questionChanged = true
+		}
+		index++
 		end = match.index + match[0].length
 	}
-	return index === prefix.length ? "" : null
+	if (index === prefix.length) return result(transcript.length)
+
+	function result(end, addedEnding = false) {
+		const matched = transcript.slice(0, end).trimEnd()
+		const changed = addedEnding || questionChanged || (lang === "en" && question.test(source) !== question.test(matched))
+		return { tail: transcript.slice(end), matched, changed }
+	}
 }
 
-function revision(sent, transcript, joinSegment) {
+function revision(sent, transcript, joinSegment, lang) {
 	let first = 0
+	let tail = ""
 	for (const phrase of sent) {
-		const rest = untranslatedSuffix(transcript, phrase.source, true)
-		if (rest === null) break
-		transcript = rest
+		const match = matchPhrase(transcript, phrase.source, lang)
+		if (!match) break
+		if (match.changed) {
+			if (first === sent.length - 1) {
+				transcript = match.matched
+				tail = match.tail
+			}
+			break
+		}
+		if (lang === "en") phrase.source = match.matched
+		transcript = match.tail
 		first++
 	}
 	if (first === sent.length) return { tail: transcript }
+	const unmatched = transcript
 	let end = sent.length
-	let tail = ""
 	while (end > first && !sent[end - 1].prefix) {
 		const source = sent[end - 1].source.trim()
 		const start = transcript.lastIndexOf(source)
 		if (start < 0 || (start && !/[\s.!?。！？]/u.test(transcript[start - 1]))) break
 		if (end === sent.length) {
-			const rest = untranslatedSuffix(transcript.slice(start), source, true)
-			if (rest === null) break
-			tail = rest
+			const match = matchPhrase(transcript.slice(start), source, lang)
+			if (!match || match.changed) break
+			tail = match.tail
 		} else if (start + source.length !== transcript.length) break
 		transcript = transcript.slice(0, start).trimEnd()
 		end--
+	}
+	const record = sent[first]
+	if (record.joinedEnding) {
+		const ending = mandarinEnding.exec(transcript)?.[0] ?? ""
+		if (transcript.slice(ending.length).trim()) {
+			tail = unmatched.slice(ending.length)
+			end = sent.length
+		}
+		transcript = ending
 	}
 	let replace = 0
 	for (const phrase of sent.slice(first, end)) {
 		phrase.request?.abort()
 		if (phrase.visible) replace++
 	}
-	const { prefix, previous } = sent[first]
+	const { prefix, context, at, item } = record
 	const source = joinSegment(prefix, transcript)
-	return { tail, change: { source, previous, replace, keep: sent.slice(end) } }
+	return { tail, change: { source, context, at, item, replace, keep: sent.slice(end) } }
 }
 
 export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr } = {}) {
 	const convert = chinese[lang]
+	const english = lang === "en"
 	const correct = liveCorrections(hwmr, lang, convert)
 	let pending = ""
 	let first = 0
@@ -93,15 +156,17 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 	let next = 0
 	let started = false
 	let appendPunctuation = false
-	let previous
+	let history = []
 	let rawTail = ""
 	let shownTail = []
 	let translating = false
 	let timer
 	let complete = false
 	let item
+	let previousItem
 	let draft = ""
 	let sent = []
+	let last
 	let correction
 	signal.addEventListener("abort", () => clearTimeout(timer))
 
@@ -146,39 +211,69 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 			if (complete) finish()
 			return
 		}
-		const useClauses = lang === "en" || (convert && hints && !direct && !/\p{Script=Han}/u.test(pending))
-		const boundary = useClauses && !complete ? englishBoundary(pending) : 0
-		const partial = lang === "en" && (/\p{N}\.$/u.test(pending) || abbreviation.test(pending))
-		const sentence = !partial && /[.!?。！？]\s*$/.test(pending)
+		const useClauses = english || (convert && hints && !direct && !/\p{Script=Han}/u.test(pending))
+		const withinInterval = first < next
+		const clause = useClauses && !complete ? clauseBoundary(pending, english, withinInterval) : null
+		const boundary = clause?.end ?? 0
+		const sentence = english ? clause?.sentence : /[.!?。！？]\s*$/u.test(pending)
 		const firstClause = !started && boundary === pending.length
 		const pause = sentence ? 100 : firstClause ? 350 : 800
 		let due = (lang === "ms" ? Date.now() : updated) + pause
 		if (direct) {
 			due = Math.min(first + 450, due)
 		} else {
-			const continuation = lang === "en" && started
-			const shortOpening = lang === "en" && !started && !boundary && /\p{Script=Latin}[,，]\s*$/u.test(pending)
-			if (shortOpening || (continuation && !sentence && !substantial(pending, 10))) due = Math.max(next, due) + 800
+			const continuation = english && started
+			const openClause = weakComma.test(pending) && (!boundary || han.test(pending))
+			if (english && !sentence && (openClause || unfinished.test(pending))) due = updated + 1600
+			if (continuation && !sentence && !substantial(pending, 10)) due = Math.max(next, due) + 800
 			due = Math.max(next, Math.min(first + (continuation ? 4000 : 3200), due))
 		}
 		timer = setTimeout(() => flush(boundary || pending.length, direct), complete ? 0 : Math.max(0, due - Date.now()))
 	}
 
+	function joinedEnding(phrase) {
+		if (!last?.visible || first - last.at > maxEndingDelay) return
+		const ending = mandarinEnding.exec(phrase)?.[0]
+		if (!ending) return
+		const earlier = last.prefix + last.source
+		if (!han.test(earlier) || earlier.length + ending.length > maxPendingLength) return
+		const sameRecord = last === sent.at(-1)
+		if (sameRecord) {
+			if (sentenceEnd.test(earlier)) return
+		} else if (!weakComma.test(earlier) || (last.item !== item && last.item !== previousItem)) return
+		return { earlier, ending, sameRecord }
+	}
+
 	async function flush(end, direct) {
 		if (signal.aborted) return
-		const change = correction
+		let change = correction
 		correction = undefined
-		const phrase = change?.source ?? pending.slice(0, end)
 		const request = new AbortController()
 		let record
+		let phrase = change?.source ?? pending.slice(0, end)
 		if (!change) {
 			const start = Math.max(0, pending.length - draft.length)
-			if (!convert && start < end) {
-				record = { prefix: phrase.slice(0, start), source: phrase.slice(start), previous, request }
-				sent.push(record)
+			const joined = english && joinedEnding(phrase)
+			if (joined) {
+				const { earlier, ending, sameRecord } = joined
+				end = ending.length
+				const { context, at } = last
+				record = sameRecord ? last : {
+					prefix: earlier + ending.slice(0, start), source: "", context, at, item, visible: true, joinedEnding: true,
+				}
+				record.source += sameRecord ? ending : ending.slice(start)
+				phrase = earlier + ending
+				change = { context, replace: 1, keep: [], joining: true }
+			} else if (!convert && (english || start < end)) {
+				record = { prefix: phrase.slice(0, start), source: phrase.slice(start), context: history, at: updated, item }
 			}
+			if (record) record.request = request
+			if (record && record !== sent.at(-1) && start < end) sent.push(record)
 			pending = pending.slice(end)
 			first = updated
+		} else if (english) {
+			const { source, context, at, item } = change
+			record = { prefix: "", source, context, at, item }
 		}
 		try {
 			let text = phrase
@@ -189,13 +284,22 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 				next = Date.now() + 2000
 				const timeout = AbortSignal.any([signal, request.signal, AbortSignal.timeout(12_000)])
 				const source = phrase.trim()
+				const context = recent(change?.context ?? history)
 				text = /[\p{L}\p{N}]/u.test(source) ? await translate(source, lang, key, {
 					signal: timeout, live: true, terms: hints?.forPhrase(chinese["zh-Hans"](source)),
-					previous: change ? change.previous : previous,
+					context,
 				}) : ""
 				if (request.signal.aborted || signal.aborted) return
-				if (lang === "en" && !change?.keep.length) {
-					previous = text ? { phrase: source.slice(-240), text: text.slice(-320) } : change?.previous
+				if (!text && change?.joining) return
+				if (english) {
+					record.exchange = text ? exchange(text, record.at, source) : undefined
+					last = record
+					history = recent([...context, record.exchange])
+					for (const kept of change?.keep ?? []) {
+						kept.context = history
+						history = recent([...history, kept.exchange])
+						last = kept
+					}
 				}
 			}
 			if (text || change?.replace) {
@@ -205,7 +309,7 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 				if (change?.replace) message.replace = change.replace
 				const keep = change?.keep.filter(part => part.visible).length
 				if (keep) message.keep = keep
-				if (record) record.visible = true
+				if (record) record.visible = Boolean(text)
 				started = true
 				appendPunctuation = direct || !/[.!?。！？]["”’」』]*\s*$/u.test(message.text)
 				send(message)
@@ -222,6 +326,7 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 	return (event, final) => {
 		if (complete) return
 		if (event.item_id !== item) {
+			previousItem = item
 			item = event.item_id
 			draft = ""
 			sent = []
@@ -233,13 +338,13 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 			if (event.transcript.length > 128_000) return finish("backlog")
 			const queued = Math.min(draft.length, pending.length)
 			if (sent.length) {
-				const { tail, change } = revision(sent, event.transcript, joinSegment)
+				const { tail, change } = revision(sent, event.transcript, joinSegment, lang)
 				correction = change
 				pending = tail
 				sent = []
 			} else {
-				const rest = untranslatedSuffix(event.transcript, draft.slice(0, draft.length - queued))
-				if (rest !== null) pending = joinSegment(pending.slice(0, pending.length - queued), rest)
+				const match = matchPhrase(event.transcript, draft.slice(0, draft.length - queued))
+				if (match) pending = joinSegment(pending.slice(0, pending.length - queued), match.tail)
 			}
 			draft = ""
 		} else {
@@ -248,7 +353,7 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 			draft += event.delta
 			if (draft.length > 128_000) return finish("backlog")
 		}
-		if (pending.length + (correction?.source.length ?? 0) > 1024) return finish("backlog")
+		if (pending.length + (correction?.source.length ?? 0) > maxPendingLength) return finish("backlog")
 		complete = final
 		schedule()
 	}
