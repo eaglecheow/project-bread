@@ -105,7 +105,7 @@ For the 300-pair glossary, update the Worker before you publish the client. Olde
 ### 1. Set up the Worker
 
 - Choose a Cloudflare account with Workers and SQLite-backed Durable Objects. From a machine with Node.js 24.5 or later, run `npm ci` and `npx wrangler login`.
-- Check `APP_ORIGIN` in [wrangler.jsonc](wrangler.jsonc). The default is `https://eaglecheow.github.io` for the project URL `https://eaglecheow.github.io/project-bread/`. For a custom domain, use the exact HTTPS origin with no path or trailing slash.
+- Check `APP_ORIGIN` in [wrangler.jsonc](wrangler.jsonc). The default is `https://eaglecheow.github.io` for the project URL `https://eaglecheow.github.io/project-bread/`. For a fork or custom domain, set `APP_ORIGIN` to your Pages site's HTTPS origin with no path or trailing slash.
 - Standard uses `gpt-4o-mini-transcribe` and `gpt-4.1-mini`. Live + translate uses `gpt-live-transcribe` and `gpt-6-luna`. Realtime Translate uses `gpt-realtime-translate`. Check that your OpenAI project key can access the modes you plan to use. Set a separate strong admin password. Codex vault secrets do not transfer to Cloudflare automatically.
 - For the first deployment, create a private JSON file **outside the checkout**, readable only by you. Include exactly two string properties, `ADMIN_PASSWORD` and `OPENAI_API_KEY`. Never place secrets in `site/`, `dist/`, the Pages workflow or Git.
 
@@ -118,14 +118,15 @@ npx wrangler deploy --secrets-file /private/bread-secrets.json
 
 Protect or remove that local file once both secrets are in Cloudflare. Later deployments reuse the stored secrets with `npx wrangler deploy`. Use `npx wrangler secret put ADMIN_PASSWORD` or `npx wrangler secret put OPENAI_API_KEY` to rotate one.
 
-Copy the Worker’s HTTPS origin. Visit its `/health` endpoint and check for `{"keyConfigured":true}`. Only the public Worker origin goes into the Pages build.
+Visit the Worker’s `/health` endpoint and check for `{"keyConfigured":true}`.
 
 ### 2. Publish the client
 
 1. Confirm that the repository’s GitHub plan supports Pages for private repositories. A Pages site can be public even when its repository is private. Review the visibility before publishing.
 2. Once the workflow is on the default branch, go to **Settings → Pages → Build and deployment** and select **GitHub Actions**.
-3. Open **Actions → Publish Bread to GitHub Pages → Run workflow**. Select the reviewed branch and enter the Worker origin, for example `https://project-bread-api.example.workers.dev`. Omit `/health` and any other path. The workflow tests the app and uploads only `dist/`. Pushing a commit does not deploy either service.
-4. At the published Pages URL, sign in, generate a code and join from another browser. Check the text with a short, consented sample before the meeting.
+3. The workflow uses the production Worker automatically in `eaglecheow/project-bread`. For a fork, go to **Settings → Secrets and variables → Actions → Variables** and add a repository variable named `BREAD_API_ORIGIN`. Use your Worker's public HTTPS origin with no path, such as `https://project-bread-api.example.workers.dev`.
+4. Open **Actions → Publish Bread to GitHub Pages → Run workflow**. Select the reviewed branch. The workflow tests the app and uploads only `dist/`. Pushing a commit does not deploy either service.
+5. At the published Pages URL, sign in, generate a code and join from another browser. Check the text with a short, consented sample before the meeting.
 
 To inspect the static output locally, run `BREAD_API_ORIGIN=https://project-bread-api.example.workers.dev npm run build` with the real Worker origin. Without this variable, the build uses the page’s own origin.
 

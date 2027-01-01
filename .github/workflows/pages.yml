@@ -2,11 +2,6 @@ name: Publish Bread to GitHub Pages
 
 on:
   workflow_dispatch:
-    inputs:
-      worker_origin:
-        description: Public Worker origin, such as https://project-bread-api.example.workers.dev
-        type: string
-        required: true
 
 permissions:
   contents: read
@@ -30,9 +25,12 @@ jobs:
       - run: npm run test:browser
       - name: Build the static site
         env:
-          BREAD_API_ORIGIN: ${{ inputs.worker_origin }}
+          BREAD_API_ORIGIN: ${{ github.repository == 'eaglecheow/project-bread' && 'https://project-bread-api.dwktx7x7z4.workers.dev' || vars.BREAD_API_ORIGIN }}
         run: |
-          test -n "$BREAD_API_ORIGIN"
+          if [ -z "$BREAD_API_ORIGIN" ]; then
+            echo "::error::Set the BREAD_API_ORIGIN repository variable to your Worker's bare HTTPS origin."
+            exit 1
+          fi
           npm run build
       - uses: actions/upload-pages-artifact@v3
         with:
