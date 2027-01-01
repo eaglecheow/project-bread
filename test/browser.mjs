@@ -242,6 +242,13 @@ test("admin shares one code, two listeners join, live captions are text only and
 test("listeners choose a mode for one meeting, stream captions and release the mic on Stop or cancellation", async t => {
 	const requests = []
 	let liveDelta
+	let draft = "他们说，"
+	let final = "他们说，Hello everyone.请进。干杯。"
+	const translations = {
+		"Hello everyone.": "大家好。",
+		"明天八点见。": "Meet at eight tomorrow.",
+		"明天九点见。地点在新山。": "Meet at nine tomorrow in Johor Bahru.",
+	}
 	let hold = false
 	let fail = false
 	const url = await serve(t, async request => {
@@ -249,7 +256,9 @@ test("listeners choose a mode for one meeting, stream captions and release the m
 		if (request.method === "POST") {
 			const body = await request.json()
 			assert.equal(body.model, "gpt-6-luna")
-			return Response.json({ choices: [{ message: { content: "大家好。" } }] })
+			const text = translations[body.messages.at(-1).content]
+			const content = body.response_format ? JSON.stringify({ text }) : text
+			return Response.json({ choices: [{ message: { content } }] })
 		}
 		const [client, socket] = Object.values(new WebSocketPair())
 		socket.accept()
@@ -265,7 +274,7 @@ test("listeners choose a mode for one meeting, stream captions and release the m
 				for (const delta of ["好。", " 再", "见。"]) send({ type: "session.output_transcript.delta", delta })
 				send({ type: "session.closed" })
 			} else if (event.type === "input_audio_buffer.commit") {
-				send({ type: transcription + "completed", item_id: "1", transcript: "他们说，Hello everyone.请进。干杯。" })
+				send({ type: transcription + "completed", item_id: "1", transcript: final })
 			} else if (!sent) {
 				sent = true
 				assert.equal(Buffer.from(event.audio, "base64").length, 9600)
@@ -274,7 +283,7 @@ test("listeners choose a mode for one meeting, stream captions and release the m
 					for (const delta of ["<b>", "你"]) send({ type: "session.output_transcript.delta", delta })
 				} else {
 					liveDelta = delta => send({ type: transcription + "delta", item_id: "1", delta })
-					liveDelta("他们说，")
+					liveDelta(draft)
 				}
 			}
 		})
@@ -362,17 +371,28 @@ test("listeners choose a mode for one meeting, stream captions and release the m
 	assert.deepEqual(await lines.allTextContents(), ["<b>你好。", "再见。", "他們說，大家好。", "請進。", "乾杯。"])
 	assert.equal(await lines.last().getAttribute("lang"), "zh-Hant")
 	assert.equal(requests.length, 3)
+	draft = "明天八点见。"
+	final = "明天九点见。地点在新山。"
+	await lang.selectOption("en")
+	await button(page, "Start microphone").click()
+	await page.getByText("Meet at eight tomorrow.", { exact: true }).waitFor()
+	await stop.click()
+	await button(page, "Start microphone").waitFor()
+	assert.deepEqual(await lines.allTextContents(), [
+		"<b>你好。", "再见。", "他們說，大家好。", "請進。", "乾杯。", "Meet at nine tomorrow in Johor Bahru.",
+	])
+	assert.equal(await lines.last().getAttribute("lang"), "en")
 	hold = true
 	await button(page, "Start microphone").click()
 	await page.getByText(/connecting to live captions/i).waitFor()
 	await button(page, "Cancel microphone").click()
-	assert.deepEqual(await tracks(page), ["ended", "ended", "ended"])
+	assert.deepEqual(await tracks(page), ["ended", "ended", "ended", "ended"])
 	assert.ok(await mode.isEnabled())
 	hold = false
 	await button(page, "Start microphone").click()
 	await stop.waitFor()
 	await button(page, "Leave meeting").click()
-	assert.deepEqual(await tracks(page), ["ended", "ended", "ended", "ended"])
+	assert.deepEqual(await tracks(page), ["ended", "ended", "ended", "ended", "ended"])
 	await join(page)
 	assert.equal(await mode.inputValue(), "standard")
 	assert.deepEqual(await lines.allTextContents(), [])
@@ -444,6 +464,46 @@ test("Live applies saved HWMR corrections to translated and direct Traditional C
 	assert.equal((await lines.allTextContents()).join(""), "召會生活。神的經綸。" + lead + "三一神。")
 	assert.equal(prompts.length, 1)
 	assert.match(prompts[0], /church life = 召会生活/)
+})
+
+test("Live corrections edit only visible lines from this microphone run", async t => {
+	const url = await serve(t)
+	const browser = await launchBrowser(t)
+	const page = await open(browser, url, 390)
+	const serverTime = Date.now()
+	await page.route("**/api/join", route => route.fulfill({
+		json: { token: "test", serverTime, expiresAt: serverTime + 60_000 },
+	}))
+	let caption
+	await page.routeWebSocket("**/api/stream", socket => {
+		caption = (text, replace, keep) => socket.send(JSON.stringify({ type: "caption", text, replace, keep }))
+		socket.onMessage(message => {
+			if (typeof message === "string") socket.send(JSON.stringify({ type: message === "stop" ? "done" : "ready" }))
+		})
+	})
+	await accessCode(page).fill("ABC123")
+	await button(page, "Join meeting").click()
+	await page.getByLabel("Caption mode").selectOption("live")
+	const start = button(page, "Start microphone")
+	const stop = button(page, "Stop microphone")
+	const lines = page.getByRole("log").locator("p")
+	await start.click()
+	await stop.waitFor()
+	const history = Array.from({ length: 122 }, (_, index) => String(index))
+	for (const text of history) caption(text)
+	caption("Expired line", 1, 120)
+	caption("Correction", 2, 1)
+	await stop.click()
+	await start.waitFor()
+	const expected = [...history.slice(2, -3), "Correction", "121"]
+	assert.deepEqual(await lines.allTextContents(), expected)
+	await start.click()
+	await stop.waitFor()
+	caption("Draft")
+	caption("", 2)
+	await stop.click()
+	await start.waitFor()
+	assert.deepEqual(await lines.allTextContents(), expected)
 })
 
 test("a host pastes corrections for one code and listeners see only their Realtime language", async t => {

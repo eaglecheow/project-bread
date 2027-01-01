@@ -369,3 +369,34 @@ test("Traditional speech matches saved Simplified HWMR hints without changing th
 	assert.match(prompt, /God’s economy = 神的经纶/)
 	assert.match(prompt, /economy of God = 神的经纶/)
 })
+
+test("a corrected Live clause keeps words already finalized in the previous segment", async t => {
+	const { complete, delta, advance, requests, messages } = stream(t, "en")
+	complete("The next", "first")
+	delta("train arrives at eight.", "second")
+	await advance(100)
+	complete("bus arrives at nine.", "second")
+	delta("Please be early.", "third")
+	await advance(2000)
+	await advance(2000)
+	assert.deepEqual(messages, [
+		{ type: "caption", text: "The next train arrives at eight." },
+		{ type: "caption", text: "The next bus arrives at nine.", replace: 1 },
+		{ type: "caption", text: "Please be early." },
+	])
+	assert.equal(requests[1].messages.length, 2)
+	assert.equal(requests[2].messages[1].content, "The next bus arrives at nine.")
+})
+
+test("Live keeps a new question separate after a finished sentence", async t => {
+	const { delta, stop, advance, messages } = stream(t, "en")
+	delta("先去新山。")
+	await advance(100)
+	stop("先去新山。可以吗？")
+	await advance(0)
+	assert.deepEqual(messages, [
+		{ type: "caption", text: "先去新山。" },
+		{ type: "caption", text: "可以吗？" },
+		"done",
+	])
+})
