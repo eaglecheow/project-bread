@@ -607,6 +607,27 @@ function addCaption(text, language) {
 	return line
 }
 
+function updateLiveCaptions(lines, { text, replace = 0, keep = 0 }, language) {
+	const end = lines.length - keep
+	if (end < 0 || (end === 0 && (replace || lines.length === maxCaptions))) return
+	const start = Math.max(0, end - replace)
+	const follow = followsCaptions()
+	const removed = lines.splice(start, end - start)
+	if (text) {
+		let line = removed.shift()
+		if (line) line.textContent = text
+		else {
+			line = addCaption(text, language)
+			if (keep) lines[start].before(line)
+		}
+		lines.splice(start, 0, line)
+		if (lines.length > maxCaptions) lines.shift()
+	}
+	for (const line of removed) line.remove()
+	captionPlaceholder.hidden = !!captionLog.childElementCount
+	if (follow) captionScroll.scrollTop = captionScroll.scrollHeight
+}
+
 function appendDelta(line, text, language, correction) {
 	const previous = line?.textContent ?? ""
 	const follow = followsCaptions()
@@ -660,6 +681,7 @@ function connectStream(run) {
 	const { socket } = run
 	const timer = setTimeout(fail, 18_000)
 	const correct = run.mode === "realtime" && realtimeCorrections(run.session.glossary, run.language)
+	const liveLines = []
 	let drafts = []
 	let line
 	return new Promise(resolve => {
@@ -675,7 +697,8 @@ function connectStream(run) {
 		socket.onmessage = ({ data }) => {
 			if (!isCapturing(run)) return
 			try {
-				const { type, text, error, correction } = JSON.parse(data)
+				const event = JSON.parse(data)
+				const { type, text, error, correction } = event
 				if (type === "ready" && run.phase === "connecting") {
 					clearTimeout(timer)
 					return resolve()
@@ -690,7 +713,7 @@ function connectStream(run) {
 				}
 				if (typeof text !== "string") return fail()
 				if (type === "caption" && run.language.startsWith("zh-")) line = appendDelta(line, text, run.language)
-				else if (type === "caption") addCaption(text, run.language)
+				else if (type === "caption") updateLiveCaptions(liveLines, event, run.language)
 				else if (type === "delta" && correct) drafts = updateCorrections(drafts, correct(text), run.language)
 				else if (type === "delta") line = appendDelta(line, text, run.language, correction)
 				else fail()

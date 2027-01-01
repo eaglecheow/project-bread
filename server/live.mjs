@@ -27,20 +27,61 @@ function englishBoundary(text) {
 	return end && substantial(text.slice(0, end)) ? end : 0
 }
 
-function untranslatedSuffix(transcript, sent) {
-	if (sent) {
-		transcript = transcript.trimStart()
-		sent = sent.trimStart()
-	}
-	if (transcript.startsWith(sent)) return transcript.slice(sent.length)
-	const letters = /[\p{L}\p{M}\p{N}]/gu
-	const prefix = sent.match(letters) ?? []
+const words = /\p{N}+(?:[.:：,]\p{N}+)*|[\p{Script=Latin}\p{M}]+|\p{L}/gu
+const questionEnding = /^[\s,，]*(?:可以\s*)?[吗嗎]\s*(?:[?？]|$)/u
+
+function untranslatedSuffix(transcript, sent, revisable = false) {
+	if (!sent) return transcript
+	transcript = transcript.trimStart()
+	sent = sent.trimStart()
+	const exact = transcript.startsWith(sent)
+	if (!revisable && exact) return transcript.slice(sent.length)
+	const tokens = revisable ? words : /[\p{L}\p{M}\p{N}]/gu
+	const prefix = sent.match(tokens) ?? []
 	let index = 0
-	for (const match of transcript.matchAll(letters)) {
-		if (index === prefix.length) return transcript.slice(match.index)
+	let end = 0
+	for (const match of transcript.matchAll(tokens)) {
+		if (index === prefix.length) {
+			if (revisable && end && questionEnding.test(transcript.slice(end))) return null
+			return transcript.slice(exact ? sent.length : match.index)
+		}
 		if (match[0].toLowerCase() !== prefix[index++].toLowerCase()) return null
+		end = match.index + match[0].length
 	}
 	return index === prefix.length ? "" : null
+}
+
+function revision(sent, transcript, joinSegment) {
+	let first = 0
+	for (const phrase of sent) {
+		const rest = untranslatedSuffix(transcript, phrase.source, true)
+		if (rest === null) break
+		transcript = rest
+		first++
+	}
+	if (first === sent.length) return { tail: transcript }
+	let end = sent.length
+	let tail = ""
+	while (end > first && !sent[end - 1].prefix) {
+		const source = sent[end - 1].source.trim()
+		const start = transcript.lastIndexOf(source)
+		if (start < 0 || (start && !/[\s.!?。！？]/u.test(transcript[start - 1]))) break
+		if (end === sent.length) {
+			const rest = untranslatedSuffix(transcript.slice(start), source, true)
+			if (rest === null) break
+			tail = rest
+		} else if (start + source.length !== transcript.length) break
+		transcript = transcript.slice(0, start).trimEnd()
+		end--
+	}
+	let replace = 0
+	for (const phrase of sent.slice(first, end)) {
+		phrase.request?.abort()
+		if (phrase.visible) replace++
+	}
+	const { prefix, previous } = sent[first]
+	const source = joinSegment(prefix, transcript)
+	return { tail, change: { source, previous, replace, keep: sent.slice(end) } }
 }
 
 export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr } = {}) {
@@ -60,6 +101,8 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 	let complete = false
 	let item
 	let draft = ""
+	let sent = []
+	let correction
 	signal.addEventListener("abort", () => clearTimeout(timer))
 
 	function joinSegment(left, right) {
@@ -93,6 +136,10 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 	function schedule() {
 		clearTimeout(timer)
 		if (translating || signal.aborted) return
+		if (correction) {
+			timer = setTimeout(flush, complete ? 0 : Math.max(0, next - Date.now()))
+			return
+		}
 		const direct = convert && /^[\p{Script=Han}\p{N}\p{P}\p{S}\s]+$/u.test(pending) &&
 			(/[\p{Script=Han}\p{N}]/u.test(pending) || appendPunctuation)
 		if (!pending.trim() || (!direct && !/[\p{L}\p{N}]/u.test(pending))) {
@@ -119,9 +166,20 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 
 	async function flush(end, direct) {
 		if (signal.aborted) return
-		const phrase = pending.slice(0, end)
-		pending = pending.slice(end)
-		first = updated
+		const change = correction
+		correction = undefined
+		const phrase = change?.source ?? pending.slice(0, end)
+		const request = new AbortController()
+		let record
+		if (!change) {
+			const start = Math.max(0, pending.length - draft.length)
+			if (!convert && start < end) {
+				record = { prefix: phrase.slice(0, start), source: phrase.slice(start), previous, request }
+				sent.push(record)
+			}
+			pending = pending.slice(end)
+			first = updated
+		}
 		try {
 			let text = phrase
 			if (!direct) {
@@ -129,25 +187,35 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 				shownTail = []
 				translating = true
 				next = Date.now() + 2000
-				const timeout = AbortSignal.any([signal, AbortSignal.timeout(12_000)])
+				const timeout = AbortSignal.any([signal, request.signal, AbortSignal.timeout(12_000)])
 				const source = phrase.trim()
-				text = await translate(source, lang, key, {
-					signal: timeout, live: true, terms: hints?.forPhrase(chinese["zh-Hans"](source)), previous,
-				})
-				if (lang === "en") previous = text ? { phrase: source.slice(-240), text: text.slice(-320) } : undefined
-				translating = false
+				text = /[\p{L}\p{N}]/u.test(source) ? await translate(source, lang, key, {
+					signal: timeout, live: true, terms: hints?.forPhrase(chinese["zh-Hans"](source)),
+					previous: change ? change.previous : previous,
+				}) : ""
+				if (request.signal.aborted || signal.aborted) return
+				if (lang === "en" && !change?.keep.length) {
+					previous = text ? { phrase: source.slice(-240), text: text.slice(-320) } : change?.previous
+				}
 			}
-			if (text && !signal.aborted) {
+			if (text || change?.replace) {
 				const message = direct ? directDelta(text) : {
 					type: "caption", text: correct(convert ? convert(text) : text).text,
 				}
+				if (change?.replace) message.replace = change.replace
+				const keep = change?.keep.filter(part => part.visible).length
+				if (keep) message.keep = keep
+				if (record) record.visible = true
 				started = true
 				appendPunctuation = direct || !/[.!?。！？]["”’」』]*\s*$/u.test(message.text)
 				send(message)
 			}
-			if (pending || complete) schedule()
 		} catch {
-			finish("unavailable")
+			if (!request.signal.aborted) finish("unavailable")
+		} finally {
+			if (record) record.request = undefined
+			translating = false
+			if (correction || pending || complete) schedule()
 		}
 	}
 
@@ -156,6 +224,7 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 		if (event.item_id !== item) {
 			item = event.item_id
 			draft = ""
+			sent = []
 		}
 		updated = Date.now()
 		if (!pending) first = updated
@@ -163,9 +232,15 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 			if (typeof event.transcript !== "string") return finish("unavailable")
 			if (event.transcript.length > 128_000) return finish("backlog")
 			const queued = Math.min(draft.length, pending.length)
-			const sent = draft.slice(0, draft.length - queued)
-			const rest = untranslatedSuffix(event.transcript, sent)
-			if (rest !== null) pending = joinSegment(pending.slice(0, pending.length - queued), rest)
+			if (sent.length) {
+				const { tail, change } = revision(sent, event.transcript, joinSegment)
+				correction = change
+				pending = tail
+				sent = []
+			} else {
+				const rest = untranslatedSuffix(event.transcript, draft.slice(0, draft.length - queued))
+				if (rest !== null) pending = joinSegment(pending.slice(0, pending.length - queued), rest)
+			}
 			draft = ""
 		} else {
 			if (typeof event.delta !== "string") return finish("unavailable")
@@ -173,7 +248,7 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 			draft += event.delta
 			if (draft.length > 128_000) return finish("backlog")
 		}
-		if (pending.length > 1024) return finish("backlog")
+		if (pending.length + (correction?.source.length ?? 0) > 1024) return finish("backlog")
 		complete = final
 		schedule()
 	}
