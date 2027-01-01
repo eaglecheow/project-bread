@@ -327,7 +327,6 @@ test("unsupported languages, malformed and oversized clips never reach OpenAI", 
 	}
 	await post("captions?lang=en", { token, body: {}, status: 415 })
 	await post("captions?lang=ms", { token, body: new ArrayBuffer(77), status: 400 })
-	await post("captions?lang=en", { token, body: wav(128_001), status: 413 })
 	const stream = new ReadableStream({
 		start(controller) {
 			controller.enqueue(new Uint8Array(200_000))
@@ -337,6 +336,13 @@ test("unsupported languages, malformed and oversized clips never reach OpenAI", 
 	})
 	await post("captions?lang=en", { token, body: stream, status: 413 })
 	assert.deepEqual(await post("captions?lang=zh-Hant", { token, body: wav(1600, 0) }), { text: "" })
+	assert.equal(requests.length, 0)
+})
+
+test("a clip with an oversized Content-Length never reaches OpenAI", async t => {
+	const { post, member, requests } = service(t)
+	const { token } = await member()
+	await post("captions?lang=en", { token, body: wav(128_001), status: 413 })
 	assert.equal(requests.length, 0)
 })
 
