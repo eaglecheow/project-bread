@@ -9,6 +9,7 @@
 		"dev": "node --use-env-proxy scripts/dev.mjs",
 		"build": "node scripts/pages.mjs",
 		"check:live": "node --use-env-proxy scripts/check-live.mjs",
+		"check:malaysia": "node --use-env-proxy scripts/check-malaysia.mjs",
 		"test": "node --test test/*.test.mjs",
 		"test:browser": "node --test test/browser.mjs"
 	},

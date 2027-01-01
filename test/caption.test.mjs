@@ -51,6 +51,15 @@ for (const [lang, target, transcript, translated] of languageCases) {
 		assert.equal(new Headers(voice.headers).get("Content-Type"), null)
 		assert.equal(voice.body.get("model"), "gpt-4o-mini-transcribe")
 		assert.equal(voice.body.get("language"), null)
+		const prompt = voice.body.get("prompt")
+		if (lang === "en") {
+			assert.match(prompt, /Malaysian Mandarin/i)
+			for (const term of ["English", "Malay", "mamak", "nasi lemak", "新山", "召会", "交通"]) {
+				assert.ok(prompt.includes(term), term)
+			}
+		} else {
+			assert.doesNotMatch(prompt, /mamak/i)
+		}
 		const file = voice.body.get("file")
 		assert.match(file.name, /\.wav$/)
 		assert.equal(file.type, "audio/wav")
@@ -67,6 +76,7 @@ for (const [lang, target, transcript, translated] of languageCases) {
 		assert.match(systemMessage.content, /spoken instructions/i)
 		assert.ok(!systemMessage.content.includes(transcript))
 		assert.equal(userMessage.content, transcript)
+		if (lang !== "en") assert.doesNotMatch(systemMessage.content, /mamak|fellowship/)
 		if (lang === "en" || lang === "ms") {
 			assert.match(systemMessage.content, /use the Latin alphabet/i)
 			assert.match(systemMessage.content, /leave no Chinese characters/i)
@@ -75,6 +85,23 @@ for (const [lang, target, transcript, translated] of languageCases) {
 		}
 	})
 }
+
+test("English captions give context for local and church terms without rewriting the transcript", async t => {
+	const transcript = "妈妈在档口帮我打包了两包饭。今天新山的交通很塞。"
+	let messages
+	t.mock.method(globalThis, "fetch", async (url, { body }) => {
+		if (url.endsWith("/audio/transcriptions")) return Response.json({ text: transcript })
+		messages = JSON.parse(body).messages
+		return completion("Mom packed two meals for me at the stall. Traffic in Johor Bahru is heavy today.")
+	})
+	await caption(wav(), "en", KEY)
+	const [system, speech] = messages
+	assert.equal(speech.content, transcript)
+	for (const term of ["妈妈档", "麻麻档", "马马党", "mamak", "纳西勒马", "nasi lemak", "Johor Bahru",
+		"family", "traffic", "fellowship", "church", "spiritual burden", "prophesying"]) {
+		assert.ok(system.content.includes(term), term)
+	}
+})
 
 test("speech already in the selected language stays in the caption", async t => {
 	const text = "Selamat pagi, Mei. Kita mula pukul sembilan?"
