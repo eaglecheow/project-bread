@@ -19,13 +19,13 @@ const unfinished = /(?:然后|然後|还有|還有|但是|所以|因为|因為|�
 const sentenceEnd = /[.!?。！？]["'”’」』)）]*\s*$/u
 const question = /[?？][.!?。！？]*["'”’」』)）]*\s*$/u
 const questionEnding = /^[\s,，]*(?:可以\s*)?[吗嗎]\s*(?:[?？]|$)/u
-const mandarinEnding = /^[\s,，]*(?:(?:(?:可以|[对對])\s*)?[吗嗎]|了)\s*(?:[.!?。！？]["'”’」』)）]*\s*|$)/u
+const mandarinEnding = /^[\s,，]*(?:(?:(?:可以|[对對好行])\s*)?[吗嗎]|[了啦咯呢吧])\s*(?:[.!?。！？]["'”’」』)）]*\s*|$)/u
 const weakComma = /[,，]\s*$/u
 const han = /\p{Script=Han}/u
 const maxEndingDelay = 5000
 const maxPendingLength = 1024
 
-function clauseBoundary(text, english) {
+function clauseBoundary(text, english, batch) {
 	let end = 0
 	let sentence = 0
 	for (const mark of text.matchAll(/[.!?。！？,，;；:：、]+["'”’」』)）]*\s*/gu)) {
@@ -40,7 +40,7 @@ function clauseBoundary(text, english) {
 		end = mark.index + mark[0].length
 		if (english && sentenceEnd.test(mark[0])) {
 			sentence = end
-			if (question.test(mark[0]) || mandarinEnding.test(text.slice(end))) break
+			if (!batch || mandarinEnding.test(text.slice(end))) break
 		}
 	}
 	if (sentence) return { end: sentence, sentence: true }
@@ -57,7 +57,8 @@ function matchPhrase(transcript, source, lang) {
 	const exact = transcript.startsWith(source)
 	if (!lang && exact) return { tail: transcript.slice(source.length) }
 	const tokens = lang ? words : /[\p{L}\p{M}\p{N}]/gu
-	const prefix = source.match(tokens) ?? []
+	const prefix = [...source.matchAll(tokens)]
+	let questionChanged = false
 	let index = 0
 	let end = 0
 	for (const match of transcript.matchAll(tokens)) {
@@ -66,16 +67,30 @@ function matchPhrase(transcript, source, lang) {
 				const ending = mandarinEnding.exec(transcript.slice(end))?.[0]
 				if (ending) return result(end + ending.length, true)
 			} else if (lang && end && questionEnding.test(transcript.slice(end))) return
-			return result(exact && lang !== "en" ? source.length : match.index)
+			if (lang !== "en") return result(exact ? source.length : match.index)
+			const cut = exact ? source.length : end
+			const punctuation = transcript.slice(cut, match.index).match(/^\s*[.!?。！？,，;；:：、]+[”’」』)）]*/u)
+			return result(cut + (punctuation?.[0].length ?? 0))
 		}
-		if (match[0].toLowerCase() !== prefix[index++].toLowerCase()) return
+		const token = prefix[index]
+		if (match[0].toLowerCase() !== token[0].toLowerCase()) return
+		if (lang === "en" && !exact && index) {
+			const previous = prefix[index - 1]
+			const before = source.slice(previous.index + previous[0].length, token.index)
+			const after = transcript.slice(end, match.index)
+			if (sentenceEnd.test(after) && !sentenceEnd.test(before) && mandarinEnding.test(transcript.slice(match.index))) {
+				return result(match.index, true)
+			}
+			if (question.test(before) !== question.test(after)) questionChanged = true
+		}
+		index++
 		end = match.index + match[0].length
 	}
 	if (index === prefix.length) return result(transcript.length)
 
 	function result(end, addedEnding = false) {
 		const matched = transcript.slice(0, end).trimEnd()
-		const changed = addedEnding || (lang === "en" && question.test(source) !== question.test(matched))
+		const changed = addedEnding || questionChanged || (lang === "en" && question.test(source) !== question.test(matched))
 		return { tail: transcript.slice(end), matched, changed }
 	}
 }
@@ -197,7 +212,8 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 			return
 		}
 		const useClauses = english || (convert && hints && !direct && !/\p{Script=Han}/u.test(pending))
-		const clause = useClauses && !complete ? clauseBoundary(pending, english) : null
+		const withinInterval = first < next
+		const clause = useClauses && !complete ? clauseBoundary(pending, english, withinInterval) : null
 		const boundary = clause?.end ?? 0
 		const sentence = english ? clause?.sentence : /[.!?。！？]\s*$/u.test(pending)
 		const firstClause = !started && boundary === pending.length
