@@ -1,4 +1,5 @@
 import { Converter } from "opencc-js"
+import { exchange, recent } from "../site/caption-context.mjs"
 import { translate } from "./caption.mjs"
 import { liveCorrections } from "./hwmr.mjs"
 
@@ -79,9 +80,9 @@ function revision(sent, transcript, joinSegment) {
 		phrase.request?.abort()
 		if (phrase.visible) replace++
 	}
-	const { prefix, previous } = sent[first]
+	const { prefix, context, at } = sent[first]
 	const source = joinSegment(prefix, transcript)
-	return { tail, change: { source, previous, replace, keep: sent.slice(end) } }
+	return { tail, change: { source, context, at, replace, keep: sent.slice(end) } }
 }
 
 export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr } = {}) {
@@ -93,7 +94,7 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 	let next = 0
 	let started = false
 	let appendPunctuation = false
-	let previous
+	let history = []
 	let rawTail = ""
 	let shownTail = []
 	let translating = false
@@ -169,12 +170,14 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 		const change = correction
 		correction = undefined
 		const phrase = change?.source ?? pending.slice(0, end)
+		const context = recent(change?.context ?? history)
+		const at = change?.at ?? updated
 		const request = new AbortController()
 		let record
 		if (!change) {
 			const start = Math.max(0, pending.length - draft.length)
 			if (!convert && start < end) {
-				record = { prefix: phrase.slice(0, start), source: phrase.slice(start), previous, request }
+				record = { prefix: phrase.slice(0, start), source: phrase.slice(start), context, at, request }
 				sent.push(record)
 			}
 			pending = pending.slice(end)
@@ -191,11 +194,14 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 				const source = phrase.trim()
 				text = /[\p{L}\p{N}]/u.test(source) ? await translate(source, lang, key, {
 					signal: timeout, live: true, terms: hints?.forPhrase(chinese["zh-Hans"](source)),
-					context: [change ? change.previous : previous].filter(Boolean),
+					context,
 				}) : ""
 				if (request.signal.aborted || signal.aborted) return
-				if (lang === "en" && !change?.keep.length) {
-					previous = text ? { phrase: source.slice(-240), text: text.slice(-320) } : change?.previous
+				if (lang === "en") {
+					const translated = text ? exchange(text, at, source) : undefined
+					if (record) record.exchange = translated
+					const kept = change?.keep.map(part => part.exchange) ?? []
+					history = recent([...context, translated, ...kept])
 				}
 			}
 			if (text || change?.replace) {
