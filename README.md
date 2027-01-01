@@ -125,10 +125,10 @@ Visit the Worker’s `/health` endpoint and check for `{"keyConfigured":true}`.
 1. Confirm that the repository’s GitHub plan supports Pages for private repositories. A Pages site can be public even when its repository is private. Review the visibility before publishing.
 2. Once the workflow is on the default branch, go to **Settings → Pages → Build and deployment** and select **GitHub Actions**.
 3. The workflow uses the production Worker automatically in `eaglecheow/project-bread`. For a fork, go to **Settings → Secrets and variables → Actions → Variables** and add a repository variable named `BREAD_API_ORIGIN`. Use your Worker's public HTTPS origin with no path, such as `https://project-bread-api.example.workers.dev`.
-4. Open **Actions → Publish Bread to GitHub Pages → Run workflow**. Select the reviewed branch. The workflow tests the app and uploads only `dist/`. Pushing a commit does not deploy either service.
+4. Open **Actions → Publish Bread to GitHub Pages → Run workflow**. Select a reviewed branch allowed by the `github-pages` environment. For `eaglecheow/project-bread`, select `main`. The workflow tests the app and uploads only `dist/`.
 5. At the published Pages URL, sign in, generate a code and join from another browser. Check the text with a short, consented sample before the meeting.
 
-In `eaglecheow/project-bread`, you can also start a release by pushing a new lightweight tag named `bread-pages-<full commit SHA>`. Use the full SHA of the current `main` tip in the tag name and point the tag to that commit. The workflow runs the same tests and deploys through the `github-pages` environment, including its deployment protection rules.
+In `eaglecheow/project-bread`, you can also release the client when you squash merge a reviewed pull request into `main`. Start the squash commit title with `release(pages): `, for example `release(pages): publish the caption update`. The workflow tests and builds that commit, then deploys it through the `github-pages` environment.
 
 To inspect the static output locally, run `BREAD_API_ORIGIN=https://project-bread-api.example.workers.dev npm run build` with the real Worker origin. Without this variable, the build uses the page’s own origin.
 
