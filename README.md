@@ -128,6 +128,8 @@ Visit the Worker’s `/health` endpoint and check for `{"keyConfigured":true}`.
 4. Open **Actions → Publish Bread to GitHub Pages → Run workflow**. Select the reviewed branch. The workflow tests the app and uploads only `dist/`. Pushing a commit does not deploy either service.
 5. At the published Pages URL, sign in, generate a code and join from another browser. Check the text with a short, consented sample before the meeting.
 
+In `eaglecheow/project-bread`, you can also start a release by pushing a new lightweight tag named `bread-pages-<full commit SHA>`. Use the full SHA of the current `main` tip in the tag name and point the tag to that commit. The workflow runs the same tests and deploys through the `github-pages` environment, including its deployment protection rules.
+
 To inspect the static output locally, run `BREAD_API_ORIGIN=https://project-bread-api.example.workers.dev npm run build` with the real Worker origin. Without this variable, the build uses the page’s own origin.
 
 ## Privacy, cost and limits
