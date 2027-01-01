@@ -114,12 +114,42 @@ test("continuous capture splits long speech without losing or repeating samples"
 	let position = 0
 	for (const message of mic.messages.slice(0, -1)) {
 		const pcm = readWav(message)
-		assert.ok(pcm.length > 0 && pcm.length <= RATE * 8)
+		assert.ok(pcm.length > 0 && pcm.length <= RATE * 6)
 		for (const sample of pcm) {
 			assert.equal(sample, Math.round(voice(position++) * 32767))
 		}
 	}
 	assert.equal(position, RATE * 13)
+	assert.equal(readWav(mic.messages[0]).length, RATE * 6)
+})
+
+test("Standard keeps a short hesitation inside a sentence before the last second", () => {
+	const mic = capture()
+	mic.feed(4.3, () => 0.25)
+	mic.feed(0.28)
+	mic.feed(0.4, () => -0.5)
+	assert.equal(mic.messages.length, 0)
+	mic.flush()
+	assert.equal(readWav(mic.messages[0]).length, RATE * 4.98)
+	assert.equal(mic.messages[1], "stopped")
+})
+
+test("Standard cuts at a short pause near six seconds and keeps both sides once", () => {
+	const mic = capture()
+	mic.feed(5.2, () => 0.25)
+	mic.feed(0.18)
+	mic.feed(1.4, () => -0.5)
+	mic.flush()
+	assert.equal(mic.messages.length, 3)
+	const [before, after] = mic.messages.slice(0, -1).map(readWav)
+	assert.ok(before.length >= RATE * 5.2 && before.length <= RATE * 5.38)
+	const pcm = new Int16Array(before.length + after.length)
+	pcm.set(before)
+	pcm.set(after, before.length)
+	const expected = new Int16Array(RATE * 6.78)
+	expected.fill(8192, 0, RATE * 5.2)
+	expected.fill(-16384, RATE * 5.38)
+	assert.deepEqual(pcm, expected)
 })
 
 test("44.1 kHz input flushes a partial frame once and clips both PCM limits", () => {
