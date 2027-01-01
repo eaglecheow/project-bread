@@ -191,7 +191,7 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 				const source = phrase.trim()
 				text = /[\p{L}\p{N}]/u.test(source) ? await translate(source, lang, key, {
 					signal: timeout, live: true, terms: hints?.forPhrase(chinese["zh-Hans"](source)),
-					previous: change ? change.previous : previous,
+					context: [change ? change.previous : previous].filter(Boolean),
 				}) : ""
 				if (request.signal.aborted || signal.aborted) return
 				if (lang === "en" && !change?.keep.length) {

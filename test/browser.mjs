@@ -11,6 +11,7 @@ import { chromium } from "playwright"
 import { buildPages } from "../scripts/pages.mjs"
 import { hwmrGlossary } from "../site/hwmr.mjs"
 import { startWorker } from "./worker.mjs"
+import { wav } from "./wav.mjs"
 
 const types = {
 	".html": "text/html; charset=utf-8",
@@ -464,6 +465,88 @@ test("Live applies saved HWMR corrections to translated and direct Traditional C
 	assert.equal((await lines.allTextContents()).join(""), "召會生活。神的經綸。" + lead + "三一神。")
 	assert.equal(prompts.length, 1)
 	assert.match(prompts[0], /church life = 召会生活/)
+})
+
+test("Standard shares recent English captions only within one language and microphone run", { timeout: 30_000 }, async t => {
+	const first = "The church in Johor Bahru. ".repeat(15)
+	const replies = [first, "Go on.", "", "More.", "Pending.", "Sebentar.", "New target.", "New topic.", "New run."]
+	const calls = []
+	const pending = Promise.withResolvers()
+	const resume = Promise.withResolvers()
+	t.after(() => resume.resolve())
+	const url = await serve(t, async request => {
+		if (request.url.endsWith("/audio/transcriptions")) {
+			await request.arrayBuffer()
+			return Response.json({ text: "今天的交通" })
+		}
+		calls.push((await request.json()).messages)
+		const content = replies.shift()
+		if (content === "Pending.") {
+			pending.resolve()
+			await resume.promise
+		}
+		return Response.json({ choices: [{ message: { content } }] })
+	})
+	const page = await open(await launchBrowser(t), url, 390)
+	await button(page, "Admin login").click()
+	await page.getByLabel("Admin password").fill("test-admin")
+	await button(page, "Sign in").click()
+	await button(page, "Generate code").click()
+	await button(page, "Copy code").click()
+	const code = await page.evaluate(() => navigator.clipboard.readText())
+	await button(page, "Sign out").click()
+	await accessCode(page).fill(code)
+	await button(page, "Join meeting").click()
+	await page.clock.install()
+	await page.evaluate(data => {
+		window.AudioWorkletNode = class extends GainNode {
+			constructor(context) {
+				super(context)
+				window.speak = () => this.port.onmessage({ data: new Uint8Array(data).buffer })
+			}
+			port = { postMessage: () => this.port.onmessage({ data: "stopped" }), close() {} }
+		}
+	}, [...new Uint8Array(wav())])
+	const uploads = []
+	page.on("request", request => {
+		if (request.url().includes("/api/captions")) uploads.push([request.url(), request.headers()])
+	})
+	const start = button(page, "Start microphone")
+	const stop = button(page, "Stop microphone")
+	const target = page.getByLabel("Caption language")
+	await start.click()
+	await stop.waitFor()
+	await page.evaluate(() => { for (let i = 0; i < 4; i++) window.speak() })
+	await page.getByText("More.", { exact: true }).waitFor()
+	const context = index => calls[index].slice(1, -1).map(m => m.content)
+	assert.deepEqual(context(0), [])
+	assert.deepEqual(context(1), [first.trim().slice(-320)])
+	assert.deepEqual(context(3), [first.trim().slice(-320), "Go on."])
+	await page.evaluate(() => window.speak())
+	await pending.promise
+	await target.selectOption("ms")
+	await page.evaluate(() => window.speak())
+	await target.selectOption("en")
+	await page.evaluate(() => window.speak())
+	resume.resolve()
+	await page.getByText("New target.", { exact: true }).waitFor()
+	assert.deepEqual(context(4), ["Go on.", "More."])
+	assert.deepEqual(context(5), [])
+	assert.equal(await page.getByText("Sebentar.", { exact: true }).getAttribute("lang"), "ms")
+	assert.deepEqual(context(6), [])
+	await page.clock.fastForward(31_000)
+	await page.evaluate(() => window.speak())
+	await page.getByText("New topic.", { exact: true }).waitFor()
+	assert.deepEqual(context(7), [])
+	await stop.click()
+	await start.click()
+	await stop.waitFor()
+	await page.evaluate(() => window.speak())
+	await stop.click()
+	await page.getByText("New run.", { exact: true }).waitFor()
+	assert.deepEqual(context(8), [])
+	assert.doesNotMatch(JSON.stringify(uploads), /Johor|Go on|Pending/)
+	assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0])
 })
 
 test("Live corrections edit only visible lines from this microphone run", async t => {

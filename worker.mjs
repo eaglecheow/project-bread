@@ -2,11 +2,13 @@ import { DurableObject } from "cloudflare:workers"
 import { caption, LANGUAGES, MAX_WAV_BYTES } from "./server/caption.mjs"
 import { selectedHwmr } from "./server/hwmr.mjs"
 import { streamCaptions } from "./server/stream.mjs"
+import { maxCaptionLength, maxExchanges } from "./site/caption-context.mjs"
 import { glossaryProblem } from "./site/glossary.mjs"
 
 const minute = 60_000
 const hour = 60 * minute
 const maxCodeBodyBytes = 192 * 1024
+const maxCaptionFormBytes = MAX_WAV_BYTES + maxExchanges * maxCaptionLength * 4 + 1024
 const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 const invalid = { error: "invalid_request" }
 const unauthorized = { error: "unauthorized" }
@@ -138,6 +140,22 @@ async function readBody(request, limit) {
 	return bytes.buffer.slice(0, size)
 }
 
+async function captionForm(body, contentType) {
+	let form
+	try {
+		form = await new Response(body, { headers: { "Content-Type": contentType } }).formData()
+	} catch {
+		return null
+	}
+	const [audio, duplicate] = form.getAll("audio")
+	const captions = form.getAll("context")
+	if ([...form.keys()].some(name => name !== "audio" && name !== "context")) return null
+	if (duplicate !== undefined || !(audio instanceof Blob) || audio.type !== "audio/wav") return null
+	if (!captions.length || captions.length > maxExchanges || captions.some(text =>
+		typeof text !== "string" || !text.trim() || [...text].length > maxCaptionLength || /\p{Cc}/u.test(text))) return null
+	return { audio: await audio.arrayBuffer(), context: captions.map(text => ({ text })) }
+}
+
 async function authorize(request, env, path, body, token, mode) {
 	const meeting = env.MEETING.getByName("church")
 	if (contentTypes.get(path) === "application/json" || (path === "/api/admin/codes" && body.byteLength)) {
@@ -206,12 +224,15 @@ export default {
 			const token = request.headers.get("Authorization")?.match(/^Bearer ([a-f0-9-]{36})$/i)?.[1]
 			if (expected !== "application/json" && !token) return json(unauthorized, 401)
 			const audio = expected === "audio/wav"
-			const type = request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase()
+			const contentType = request.headers.get("Content-Type")
+			const type = contentType?.split(";")[0].trim().toLowerCase()
 			const lang = url.searchParams.get("lang")
-			if (expected && type !== expected) return json({ error: "unsupported_media_type" }, 415)
+			const multipart = audio && lang === "en" && type === "multipart/form-data"
+			if (expected && type !== expected && !multipart) return json({ error: "unsupported_media_type" }, 415)
 			if (audio && !Object.hasOwn(LANGUAGES, lang)) return json(invalid, 400)
 			const issue = path === "/api/admin/codes"
-			const body = await readBody(request, audio ? MAX_WAV_BYTES : issue ? maxCodeBodyBytes : 1024)
+			const limit = multipart ? maxCaptionFormBytes : audio ? MAX_WAV_BYTES : issue ? maxCodeBodyBytes : 1024
+			const body = await readBody(request, limit)
 			if (!body) return json({ error: "too_large" }, 413)
 			if (issue && body.byteLength && type !== "application/json") return json({ error: "unsupported_media_type" }, 415)
 			const result = await authorize(request, env, path, body, token)
@@ -221,8 +242,11 @@ export default {
 			}
 			if (result.error) return json(result, errorStatus[result.error])
 			if (!audio) return json(result)
+			const clip = multipart ? await captionForm(body, contentType) : { audio: body }
+			if (!clip) return json(invalid, 400)
+			if (clip.audio.byteLength > MAX_WAV_BYTES) return json({ error: "too_large" }, 413)
 			try {
-				return json({ text: await caption(body, lang, key) })
+				return json({ text: await caption(clip.audio, lang, key, clip.context) })
 			} catch (error) {
 				if (error instanceof RangeError) return json(invalid, 400)
 				return json({ error: "caption_unavailable" }, 502)
