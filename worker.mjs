@@ -4,6 +4,7 @@ import { selectedHwmr } from "./server/hwmr.mjs"
 import { streamCaptions } from "./server/stream.mjs"
 import { maxCaptionLength, maxExchanges } from "./site/caption-context.mjs"
 import { glossaryProblem } from "./site/glossary.mjs"
+import { validSpeech } from "./site/speech.mjs"
 
 const minute = 60_000
 const hour = 60 * minute
@@ -194,6 +195,7 @@ export default {
 		const json = (body, status = 200) => Response.json(body, { headers, status })
 		if (request.method === "GET" && path === "/health") return json({ keyConfigured: Boolean(key) })
 		const expected = contentTypes.get(path)
+		const audio = expected === "audio/wav"
 		const stream = path === "/api/stream"
 		if (!stream && expected === undefined) return json({ error: "not_found" }, 404)
 
@@ -208,6 +210,7 @@ export default {
 			if (!stream && request.method === "OPTIONS") {
 				headers["Access-Control-Allow-Methods"] = "POST"
 				headers["Access-Control-Allow-Headers"] = "Authorization, Content-Type"
+				if (audio) headers["Access-Control-Allow-Headers"] += ", X-Bread-Speech"
 				headers["Access-Control-Max-Age"] = "600"
 				return new Response(null, { status: 204, headers })
 			}
@@ -217,19 +220,32 @@ export default {
 				return json({ error: "misconfigured" }, 503)
 			}
 
+			const encodedSpeech = request.headers.get("X-Bread-Speech")
+			if (!audio && encodedSpeech !== null) return json(invalid, 400)
 			if (stream) {
 				if (url.search || request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return json(invalid, 400)
 				return streamCaptions(key, (token, mode) => authorize(request, env, path, null, token, mode))
 			}
 			const token = request.headers.get("Authorization")?.match(/^Bearer ([a-f0-9-]{36})$/i)?.[1]
 			if (expected !== "application/json" && !token) return json(unauthorized, 401)
-			const audio = expected === "audio/wav"
 			const contentType = request.headers.get("Content-Type")
 			const type = contentType?.split(";")[0].trim().toLowerCase()
 			const lang = url.searchParams.get("lang")
 			const multipart = audio && lang === "en" && type === "multipart/form-data"
 			if (expected && type !== expected && !multipart) return json({ error: "unsupported_media_type" }, 415)
-			if (audio && !Object.hasOwn(LANGUAGES, lang)) return json(invalid, 400)
+			if (audio && (!Object.hasOwn(LANGUAGES, lang) || url.searchParams.size !== 1)) return json(invalid, 400)
+			let speech
+			if (encodedSpeech !== null) {
+				if (encodedSpeech.length > 3072) return json(invalid, 400)
+				try {
+					const decoded = decodeURIComponent(encodedSpeech)
+					if (encodeURIComponent(decoded) !== encodedSpeech) return json(invalid, 400)
+					speech = JSON.parse(decoded)
+				} catch {
+					return json(invalid, 400)
+				}
+				if (!validSpeech(speech)) return json(invalid, 400)
+			}
 			const issue = path === "/api/admin/codes"
 			const limit = multipart ? maxCaptionFormBytes : audio ? MAX_WAV_BYTES : issue ? maxCodeBodyBytes : 1024
 			const body = await readBody(request, limit)
@@ -246,7 +262,7 @@ export default {
 			if (!clip) return json(invalid, 400)
 			if (clip.audio.byteLength > MAX_WAV_BYTES) return json({ error: "too_large" }, 413)
 			try {
-				return json({ text: await caption(clip.audio, lang, key, clip.context) })
+				return json(await caption(clip.audio, lang, key, { context: clip.context, speech }))
 			} catch (error) {
 				if (error instanceof RangeError) return json(invalid, 400)
 				return json({ error: "caption_unavailable" }, 502)

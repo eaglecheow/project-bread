@@ -65,10 +65,11 @@ async function launchBrowser(t) {
 }
 
 async function open(browser, url, width, clockOffset = 0) {
-	const page = await browser.newPage({
+	const context = await browser.newContext({
 		permissions: ["microphone", "clipboard-read", "clipboard-write"],
 		viewport: { width, height: 800 },
 	})
+	const page = await context.newPage()
 	page.setDefaultTimeout(20_000)
 	if (clockOffset) await page.clock.install({ time: new Date(Date.now() + clockOffset) })
 	await page.addInitScript(() => {
@@ -85,6 +86,23 @@ async function open(browser, url, width, clockOffset = 0) {
 	await page.evaluate(() => document.fonts.ready)
 	assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
 	return page
+}
+
+async function createMeeting(page) {
+	await button(page, "Admin login").click()
+	await page.getByLabel("Admin password").fill("test-admin")
+	await button(page, "Sign in").click()
+	await button(page, "Generate code").click()
+	await button(page, "Copy code").click()
+	const code = await page.evaluate(() => navigator.clipboard.readText())
+	await button(page, "Sign out").click()
+	return code
+}
+
+async function joinMeeting(page, code) {
+	await accessCode(page).fill(code)
+	await button(page, "Join meeting").click()
+	await button(page, "Start microphone").waitFor()
 }
 
 async function checkCaptionSizing(page) {
@@ -183,7 +201,7 @@ test("admin shares one code, two listeners join, live captions are text only and
 	await listener.waitForURL(url)
 	assert.ok(await button(listener, "Stop microphone").isVisible())
 	assert.deepEqual(await tracks(listener), ["live"])
-	for (const [width, height] of [[320, 568], [568, 320], [1024, 500], [390, 844]]) {
+	for (const [width, height] of [[320, 568], [480, 320], [568, 320], [1024, 500], [390, 844]]) {
 		await listener.setViewportSize({ width, height })
 		const stop = await button(listener, "Stop microphone").boundingBox()
 		assert.ok(stop.y >= 0 && stop.y + stop.height <= height, "Stop should be visible at " + width)
@@ -294,21 +312,10 @@ test("listeners choose a mode for one meeting, stream captions and release the m
 	const page = await open(browser, url, 320)
 	const sockets = []
 	page.on("websocket", socket => sockets.push(socket.url()))
-	await button(page, "Admin login").click()
-	await page.getByLabel("Admin password").fill("test-admin")
-	await button(page, "Sign in").click()
-	await button(page, "Generate code").click()
-	await button(page, "Copy code").click()
-	const code = await page.evaluate(() => navigator.clipboard.readText())
-	await button(page, "Sign out").click()
-	const join = async listener => {
-		await accessCode(listener).fill(code)
-		await button(listener, "Join meeting").click()
-		await button(listener, "Start microphone").waitFor()
-	}
-	await join(page)
+	const code = await createMeeting(page)
+	await joinMeeting(page, code)
 	const other = await open(browser, url, 390)
-	await join(other)
+	await joinMeeting(other, code)
 	const mode = page.getByLabel("Caption mode")
 	const lang = page.getByLabel("Caption language")
 	const lines = page.getByRole("log").locator("p")
@@ -394,7 +401,7 @@ test("listeners choose a mode for one meeting, stream captions and release the m
 	await stop.waitFor()
 	await button(page, "Leave meeting").click()
 	assert.deepEqual(await tracks(page), ["ended", "ended", "ended", "ended", "ended"])
-	await join(page)
+	await joinMeeting(page, code)
 	assert.equal(await mode.inputValue(), "standard")
 	assert.deepEqual(await lines.allTextContents(), [])
 	fail = true
@@ -469,7 +476,10 @@ test("Live applies saved HWMR corrections to translated and direct Traditional C
 
 test("Standard shares recent English captions only within one language and microphone run", { timeout: 30_000 }, async t => {
 	const first = "The church in Johor Bahru. ".repeat(15)
-	const replies = [first, "Go on.", "", "More.", "Pending.", "Sebentar.", "New target.", "New topic.", "New run."]
+	const replies = [
+		first, "Go on.", "", "More.", "Pending.", "Sebentar.", "New target.", "New topic.", "New run.",
+		"Original caption.", "Next with context.",
+	]
 	const calls = []
 	const pending = Promise.withResolvers()
 	const resume = Promise.withResolvers()
@@ -545,7 +555,32 @@ test("Standard shares recent English captions only within one language and micro
 	await stop.click()
 	await page.getByText("New run.", { exact: true }).waitFor()
 	assert.deepEqual(context(8), [])
-	assert.doesNotMatch(JSON.stringify(uploads), /Johor|Go on|Pending/)
+	assert.ok(uploads.every(([, headers]) => !headers["x-bread-speech"]))
+
+	await page.getByRole("checkbox", { name: "Malaysian Mandarin" }).check()
+	await start.click()
+	await stop.waitFor()
+	await page.evaluate(() => window.speak())
+	const log = page.getByRole("log")
+	await log.getByText("Original caption.", { exact: true }).waitFor()
+	await button(log, "Review").click()
+	const review = page.getByRole("dialog")
+	await review.getByLabel("Edit caption").fill("Private local edit.")
+	await button(review, "Save").click()
+	await log.getByText("Private local edit.", { exact: true }).waitFor()
+	await page.evaluate(() => window.speak())
+	await log.getByText("Next with context.", { exact: true }).waitFor()
+	await stop.click()
+	await start.waitFor()
+	assert.deepEqual(context(9), [])
+	assert.deepEqual(context(10), ["Original caption."])
+	const [raw, multipart] = uploads.slice(-2).map(([, headers]) => headers)
+	assert.equal(raw["content-type"], "audio/wav")
+	assert.match(multipart["content-type"], /^multipart\/form-data;/)
+	for (const headers of [raw, multipart]) {
+		assert.deepEqual(JSON.parse(decodeURIComponent(headers["x-bread-speech"])), { profile: "zh-MY", terms: [] })
+	}
+	assert.doesNotMatch(JSON.stringify(uploads), /Johor|Go on|Pending|Private local edit/)
 	assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0])
 })
 
@@ -558,10 +593,13 @@ test("Live corrections edit only visible lines from this microphone run", async 
 		json: { token: "test", serverTime, expiresAt: serverTime + 60_000 },
 	}))
 	let caption
+	const openings = []
 	await page.routeWebSocket("**/api/stream", socket => {
-		caption = (text, replace, keep) => socket.send(JSON.stringify({ type: "caption", text, replace, keep }))
+		caption = (text, replace, keep, source) => socket.send(JSON.stringify({ type: "caption", text, replace, keep, source }))
 		socket.onMessage(message => {
-			if (typeof message === "string") socket.send(JSON.stringify({ type: message === "stop" ? "done" : "ready" }))
+			if (typeof message !== "string") return
+			if (message !== "stop") openings.push(JSON.parse(message))
+			socket.send(JSON.stringify({ type: message === "stop" ? "done" : "ready" }))
 		})
 	})
 	await accessCode(page).fill("ABC123")
@@ -582,11 +620,223 @@ test("Live corrections edit only visible lines from this microphone run", async 
 	assert.deepEqual(await lines.allTextContents(), expected)
 	await start.click()
 	await stop.waitFor()
-	caption("Draft")
+	caption("Draft", 0, 0, "未启用的原文。")
+	await page.getByText("Draft", { exact: true }).waitFor()
+	assert.equal(await button(page, "Review").count(), 0)
 	caption("", 2)
 	await stop.click()
 	await start.waitFor()
 	assert.deepEqual(await lines.allTextContents(), expected)
+
+	await page.getByRole("checkbox", { name: "Malaysian Mandarin" }).check()
+	await start.click()
+	await stop.waitFor()
+	caption("Initial translation.", 0, 0, "今天付 RM 50。")
+	caption("Keep this caption.")
+	await button(page, "Review").click()
+	const review = page.getByRole("dialog")
+	const draft = review.getByLabel("Edit caption")
+	const source = review.getByRole("region", { name: "Recognized speech" })
+	await draft.fill("Private correction.")
+	caption("First revision.", 1, 1, "明天付 RM 50。")
+	await source.filter({ hasText: "明天付 RM 50。" }).waitFor()
+	assert.equal(await draft.inputValue(), "Private correction.")
+	await button(review, "Save").click()
+	caption("Second revision.", 1, 1, "明天不付 RM 50。")
+	await button(page, "Edited · Review").click()
+	await source.filter({ hasText: "明天不付 RM 50。" }).waitFor()
+	assert.equal(await draft.inputValue(), "Private correction.")
+	await button(review, "Cancel").click()
+	caption("", 1, 1)
+	caption("Inserted before keep.", 0, 1)
+	await stop.click()
+	await start.waitFor()
+	assert.deepEqual((await lines.allTextContents()).slice(-3), [
+		"Private correction.", "Inserted before keep.", "Keep this caption.",
+	])
+	assert.deepEqual(openings.map(message => message.speech), [undefined, undefined, { profile: "zh-MY", terms: [] }])
+})
+
+test("Malaysian Mandarin shares topic words only while enabled and keeps caption edits in one tab", async t => {
+	const terms = ["Pusat Sains", "雪兰莪"]
+	const source = "明天不付 RM 50。"
+	const next = "稍后再谈。"
+	const live = "服务费六八仙，另外两块。"
+	const mistranslation = "The fee is 68 cents, plus two ringgit."
+	const prompts = []
+	const translations = []
+	const sessions = []
+	const url = await serve(t, async request => {
+		if (request.url.endsWith("/audio/transcriptions")) {
+			prompts.push((await request.formData()).get("prompt"))
+			return Response.json({ text: prompts.length === 1 ? source : next })
+		}
+		if (request.method === "POST") {
+			const { messages, response_format } = await request.json()
+			const input = messages.at(-1).content
+			translations.push({ prompt: messages[0].content, input })
+			const text = input.includes(source) ? "翻译：错误。"
+				: input.includes(next) ? "Talk later." : mistranslation
+			const content = response_format ? JSON.stringify({ text }) : text
+			return Response.json({ choices: [{ message: { content } }] })
+		}
+		const [client, socket] = Object.values(new WebSocketPair())
+		socket.accept()
+		const send = event => socket.send(JSON.stringify(event))
+		const transcription = "conversation.item.input_audio_transcription."
+		let sent = false
+		socket.addEventListener("message", ({ data }) => {
+			const event = JSON.parse(data)
+			if (event.type === "session.update") {
+				sessions.push(event.session)
+				send({ type: "session.updated" })
+			} else if (event.type === "session.close") {
+				send({ type: "session.closed" })
+			} else if (event.type === "input_audio_buffer.commit") {
+				send({ type: transcription + "completed", item_id: "1", transcript: live })
+			} else if (!sent) {
+				sent = true
+				if (event.type === "input_audio_buffer.append") send({ type: transcription + "delta", item_id: "1", delta: live })
+				else send({ type: "session.output_transcript.delta", delta: "Direct." })
+			}
+		})
+		return new Upgrade(null, { status: 101, webSocket: client })
+	})
+	const page = await open(await launchBrowser(t), url, 320)
+	const code = await createMeeting(page)
+	await joinMeeting(page, code)
+	await page.setViewportSize({ width: 320, height: 568 })
+	const enabled = page.getByRole("checkbox", { name: "Malaysian Mandarin" })
+	const topics = page.getByRole("button", { name: /Topic words/ })
+	const dialog = page.getByRole("dialog")
+	const words = dialog.getByLabel(/Up to 8 entries/)
+	const start = button(page, "Start microphone")
+	const stop = button(page, "Stop microphone")
+	const log = page.getByRole("log")
+	const requests = []
+	page.on("request", request => requests.push(request.url()))
+	assert.equal(await enabled.isChecked(), false)
+	assert.equal(await topics.isVisible(), false)
+	await enabled.check()
+	await topics.click()
+	await dialog.getByText(/sends these words to OpenAI/).waitFor()
+	for (const draft of ["invalid <term>", Array.from({ length: 9 }, (_, i) => "Name " + i).join("\n")]) {
+		await words.fill(draft)
+		await button(dialog, "Save").click()
+		assert.match(await dialog.getByRole("alert").textContent(), /up to 8 lines/i)
+		assert.equal(await words.inputValue(), draft)
+	}
+	await words.fill(terms.join("\n"))
+	await button(dialog, "Save").click()
+	await button(page, "Topic words (2)").waitFor()
+	assert.deepEqual(requests, [])
+
+	async function listen(checkChinese = false) {
+		await start.click()
+		await stop.waitFor()
+		assert.ok(await enabled.isDisabled())
+		const controls = ["#malaysian-mandarin", "#mic-button", "#caption-mode", "#caption-language"]
+		if (await enabled.isChecked()) {
+			assert.ok(await topics.isDisabled())
+			controls.push("#topic-words")
+		}
+		const locale = page.locator("#interface-language")
+		for (const language of checkChinese ? ["zh-Hans", "en"] : ["en"]) {
+			await locale.selectOption(language)
+			for (const [width, height] of [[480, 320], [568, 320], [320, 568]]) {
+				await page.setViewportSize({ width, height })
+				assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+				for (const control of controls) {
+					const box = await page.locator(control).boundingBox()
+					assert.ok(box && box.y >= 0 && box.y + box.height <= height && box.x >= 0 && box.x + box.width <= width,
+						control + " should fit at " + width + " for " + language)
+				}
+			}
+		}
+	}
+	await listen()
+	await log.getByText(/Translation unavailable/).waitFor()
+	await log.getByText("Talk later.").first().waitFor()
+	assert.deepEqual(await tracks(page), ["live"])
+	await stop.click()
+	await start.waitFor()
+	assert.match(prompts[0], /Malaysian Mandarin/)
+	for (const term of terms) assert.ok(prompts[0].includes(term))
+	assert.match(translations[0].prompt, /Malaysian Mandarin/)
+	assert.deepEqual(JSON.parse(translations[0].input), { transcript: source, terms })
+	assert.doesNotMatch(await log.textContent(), /错误/)
+
+	const beforeEdit = requests.length
+	await button(log, "Review").first().click()
+	const original = dialog.getByRole("region", { name: "Recognized speech" })
+	assert.equal(await original.textContent(), source)
+	assert.ok((await original.getByRole("mark").allTextContents()).includes("RM 50"))
+	assert.ok(await button(dialog, "Save").isDisabled())
+	const edit = "Don't pay RM 50 tomorrow."
+	await dialog.getByLabel("Edit caption").fill(edit)
+	await button(dialog, "Save").click()
+	await log.getByText(edit, { exact: true }).waitFor()
+	assert.equal(requests.length, beforeEdit)
+	await page.getByLabel("Interface language").selectOption("zh-Hans")
+	assert.ok(await page.getByLabel("马来西亚华语").isChecked())
+	await button(page, "主题词 (2)").waitFor()
+	await button(log, "已修改 · 核对").click()
+	assert.equal(await dialog.getByLabel("修改字幕").inputValue(), edit)
+	assert.equal(await dialog.getByRole("region", { name: "语音识别原文" }).textContent(), source)
+	await button(dialog, "取消").click()
+	await page.getByLabel("界面语言").selectOption("en")
+
+	const other = await page.context().newPage()
+	await other.goto(url)
+	await joinMeeting(other, code)
+	assert.equal(await other.getByLabel("Malaysian Mandarin").isChecked(), false)
+	assert.equal(await other.getByRole("log").textContent(), "")
+	await other.getByLabel("Malaysian Mandarin").check()
+	await button(other, "Topic words (0)").waitFor()
+	await other.close()
+
+	const mode = page.getByLabel("Caption mode")
+	await mode.selectOption("live")
+	await enabled.uncheck()
+	await listen()
+	await log.getByText(mistranslation).waitFor()
+	await stop.click()
+	await start.waitFor()
+	assert.equal(await button(log, "Check unit").count(), 0)
+	assert.ok(!sessions[0].audio.input.transcription.languages.includes("ms"))
+	assert.doesNotMatch(JSON.stringify([sessions[0], translations.at(-1)]), /Pusat Sains|雪兰莪/)
+	assert.equal(translations.at(-1).input, live)
+	await enabled.check()
+	await listen(true)
+	await log.getByText(mistranslation).nth(1).waitFor()
+	await stop.click()
+	await start.waitFor()
+	const recognition = sessions[1].audio.input.transcription
+	assert.ok(recognition.languages.includes("ms"))
+	for (const term of terms) assert.ok(recognition.prompt.includes(term))
+	assert.match(translations.at(-1).prompt, /Malaysian Mandarin/)
+	assert.deepEqual(JSON.parse(translations.at(-1).input), { transcript: live, terms })
+	await button(log, "Check unit").click()
+	await dialog.getByText(/percent|巴仙/i).waitFor()
+	assert.equal(await original.textContent(), live)
+	assert.ok((await original.getByRole("mark").allTextContents()).includes("六八仙"))
+	assert.equal(await dialog.getByLabel("Edit caption").inputValue(), mistranslation)
+	await button(dialog, "Cancel").click()
+
+	await mode.selectOption("realtime")
+	assert.ok(await enabled.isHidden() && await topics.isHidden())
+	await start.click()
+	await log.getByText("Direct.").waitFor()
+	await stop.click()
+	await start.waitFor()
+	assert.deepEqual(sessions[2], { audio: { output: { language: "en" } } })
+	await button(page, "Leave meeting").click()
+	await joinMeeting(page, code)
+	assert.equal(await log.textContent(), "")
+	assert.equal(await enabled.isChecked(), false)
+	await enabled.check()
+	await topics.click()
+	assert.equal(await words.inputValue(), "")
 })
 
 test("a host pastes corrections for one code and listeners see only their Realtime language", async t => {
@@ -873,7 +1123,7 @@ test("guests can look up HWMR references, choose corrections and copy each field
 	await page.getByText("显示 1 / 203 组 · 2026 年共 5 册").waitFor()
 	await search.fill("Lord's recovery")
 	await page.getByText(/未找到匹配项/).waitFor()
-	await page.getByLabel("主题").selectOption("")
+	await page.getByLabel("主题", { exact: true }).selectOption("")
 	await page.getByText("主的恢复", { exact: true }).waitFor()
 	await button(page, "来源 PDF").click()
 	await search.fill("2011mdc")

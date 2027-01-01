@@ -5,27 +5,34 @@ import { liveTranslation } from "../server/live.mjs"
 import { liveHints } from "../server/hwmr.mjs"
 import { hwmrGlossary } from "../site/hwmr.mjs"
 
-function stream(t, lang, response, hwmr) {
+function latinCaption(text) {
+	return /\p{Script=Han}/u.test(text) ? "Caption " + Buffer.from(text).toString("base64url") : text
+}
+
+function stream(t, lang, response, hwmr, speech) {
 	t.mock.timers.enable({ apis: ["Date", "setTimeout"] })
 	const calls = []
 	const requests = []
 	const messages = []
 	const controller = new AbortController()
+	t.after(() => controller.abort())
 	t.mock.method(globalThis, "fetch", async (_, { body, signal }) => {
 		const request = JSON.parse(body)
 		requests.push(request)
 		const source = request.messages.at(-1).content
-		calls.push(source)
-		const text = typeof response === "function" ? await response(source, signal) : response ? await response : source
+		calls.push(speech?.terms.length ? JSON.parse(source).transcript : source)
+		const reply = typeof response === "function" ? await response(source, signal) : response ? await response : source
+		const text = lang === "en" || lang === "ms" ? latinCaption(reply) : reply
 		const content = request.response_format ? JSON.stringify({ text }) : text
 		return Response.json({ choices: [{ message: { content } }] })
 	})
 	const receive = liveTranslation(lang, "test", controller.signal, message => messages.push(message), error => {
 		messages.push(error ?? "done")
 		controller.abort()
-	}, { hwmr, hints: liveHints(hwmr) })
+	}, { hwmr, hints: liveHints(hwmr), speech })
 	return {
-		calls, messages, requests,
+		calls, messages, requests, controller,
+		tick: ms => t.mock.timers.tick(ms),
 		delta: (delta, item_id) => receive({ type: "input_audio_transcription.delta", delta, item_id }, false),
 		complete: (transcript, item_id) => receive({ type: "input_audio_transcription.completed", transcript, item_id }, false),
 		stop: (transcript, item_id) => receive({ type: "input_audio_transcription.completed", transcript, item_id }, true),
@@ -405,8 +412,8 @@ test("Live keeps a new question separate after a finished sentence", async t => 
 	stop("先去新山。可以吗？")
 	await advance(0)
 	assert.deepEqual(messages, [
-		{ type: "caption", text: "先去新山。" },
-		{ type: "caption", text: "可以吗？" },
+		{ type: "caption", text: latinCaption("先去新山。") },
+		{ type: "caption", text: latinCaption("可以吗？") },
 		"done",
 	])
 })
@@ -453,12 +460,12 @@ for (const [draft, final] of [
 		await advance(2000)
 		await advance(2000)
 		assert.deepEqual(messages, [
-			{ type: "caption", text: draft },
-			{ type: "caption", text: final, replace: 1 },
+			{ type: "caption", text: latinCaption(draft) },
+			{ type: "caption", text: latinCaption(final), replace: 1 },
 			{ type: "caption", text: "Good morning." },
 		])
 		assert.deepEqual(requests.at(-1).messages.slice(1).map(m => m.content), [
-			final, JSON.stringify({ text: final }), "Good morning.",
+			final, JSON.stringify({ text: latinCaption(final) }), "Good morning.",
 		])
 	})
 }
@@ -487,8 +494,8 @@ for (const ending of ["可以吗？", "嗎"]) {
 		stop(order + ending)
 		await advance(0)
 		assert.deepEqual(messages, [
-			{ type: "caption", text: order },
-			{ type: "caption", text: order + ending, replace: 1 },
+			{ type: "caption", text: latinCaption(order) },
+			{ type: "caption", text: latinCaption(order + ending), replace: 1 },
 			"done",
 		])
 		assert.deepEqual(requests[1].messages.slice(1), [{ role: "user", content: order + ending }])
@@ -504,7 +511,7 @@ test("Stop drains an unfinished connector and ordinary punctuation changes leave
 	await advance(0)
 	assert.deepEqual(messages, [
 		{ type: "caption", text: "Good morning!" },
-		{ type: "caption", text: "我们先见面，然后" },
+		{ type: "caption", text: latinCaption("我们先见面，然后") },
 		"done",
 	])
 })
@@ -530,8 +537,8 @@ for (const [draft, final] of [
 		stop(final)
 		await advance(0)
 		assert.deepEqual(messages, [
-			{ type: "caption", text: draft },
-			{ type: "caption", text: final, replace: 1 },
+			{ type: "caption", text: latinCaption(draft) },
+			{ type: "caption", text: latinCaption(final), replace: 1 },
 			"done",
 		])
 	})
@@ -547,9 +554,9 @@ test("Live repairs a committed comma clause before displaying a new sentence", a
 	await advance(0)
 	await advance(0)
 	assert.deepEqual(messages, [
-		{ type: "caption", text: mamakOrder },
-		{ type: "caption", text: mamakOrder + "可以吗？", replace: 1 },
-		{ type: "caption", text: "记得带零钱。" },
+		{ type: "caption", text: latinCaption(mamakOrder) },
+		{ type: "caption", text: latinCaption(mamakOrder + "可以吗？"), replace: 1 },
+		{ type: "caption", text: latinCaption("记得带零钱。") },
 		"done",
 	])
 	assert.deepEqual(requests[1].messages.slice(1), [{ role: "user", content: mamakOrder + "可以吗？" }])
@@ -565,10 +572,10 @@ for (const [draft, final] of [["。", "，"], ["，", "。"]]) {
 		stop("可以吗？", "second")
 		await advance(0)
 		assert.deepEqual(messages, [
-			{ type: "caption", text: clause + draft },
+			{ type: "caption", text: latinCaption(clause + draft) },
 			final === "，"
-				? { type: "caption", text: clause + final + "可以吗？", replace: 1 }
-				: { type: "caption", text: "可以吗？" },
+				? { type: "caption", text: latinCaption(clause + final + "可以吗？"), replace: 1 }
+				: { type: "caption", text: latinCaption("可以吗？") },
 			"done",
 		])
 	})
@@ -587,10 +594,10 @@ for (const final of ["對嗎？", "", "可以帮我点饮料吗？"]) {
 		await advance(0)
 		const question = final === "可以帮我点饮料吗？"
 		assert.deepEqual(messages, [
-			{ type: "caption", text: mamakOrder },
-			{ type: "caption", text: mamakOrder + "可以吗？", replace: 1 },
-			{ type: "caption", text: mamakOrder + (question ? "" : final), replace: 1 },
-			...(question ? [{ type: "caption", text: final }] : []),
+			{ type: "caption", text: latinCaption(mamakOrder) },
+			{ type: "caption", text: latinCaption(mamakOrder + "可以吗？"), replace: 1 },
+			{ type: "caption", text: latinCaption(mamakOrder + (question ? "" : final)), replace: 1 },
+			...(question ? [{ type: "caption", text: latinCaption(final) }] : []),
 			"done",
 		])
 	})
@@ -609,8 +616,8 @@ for (const [previous, ending, pause] of [
 		stop(ending, "second")
 		await advance(0)
 		assert.deepEqual(messages, [
-			{ type: "caption", text: previous },
-			{ type: "caption", text: ending },
+			{ type: "caption", text: latinCaption(previous) },
+			{ type: "caption", text: latinCaption(ending) },
 			"done",
 		])
 	})
@@ -636,8 +643,8 @@ test("Live cancels an in-flight joined draft before displaying its final ending"
 	await advance(0)
 	await advance(0)
 	assert.deepEqual(messages, [
-		{ type: "caption", text: mamakOrder },
-		{ type: "caption", text: mamakOrder + "對嗎？", replace: 1 },
+		{ type: "caption", text: latinCaption(mamakOrder) },
+		{ type: "caption", text: latinCaption(mamakOrder + "對嗎？"), replace: 1 },
 		"done",
 	])
 })
@@ -650,7 +657,7 @@ test("Live uses the full source of a long committed clause", async t => {
 	stop("可以吗？", "second")
 	await advance(0)
 	assert.deepEqual(calls, [longOrder, longOrder + "可以吗？"])
-	assert.deepEqual(messages.at(-2), { type: "caption", text: longOrder + "可以吗？", replace: 1 })
+	assert.deepEqual(messages.at(-2), { type: "caption", text: latinCaption(longOrder + "可以吗？"), replace: 1 })
 })
 
 test("Live leaves a committed caption in place if the joined translation comes back empty", async t => {
@@ -659,7 +666,7 @@ test("Live leaves a committed caption in place if the joined translation comes b
 	await advance(4200)
 	stop("可以吗？", "second")
 	await advance(0)
-	assert.deepEqual(messages, [{ type: "caption", text: mamakOrder }, "done"])
+	assert.deepEqual(messages, [{ type: "caption", text: latinCaption(mamakOrder) }, "done"])
 })
 
 for (const deleted of [false, true]) {
@@ -670,15 +677,15 @@ for (const deleted of [false, true]) {
 		await advance(1600)
 		delta(interim, "second")
 		await advance(2000)
-		assert.equal(messages.at(-1).text, deleted ? interim : mamakOrder)
+		assert.equal(messages.at(-1).text, latinCaption(deleted ? interim : mamakOrder))
 		complete(deleted ? "" : interim, "second")
 		stop("可以吗？", "third")
 		await advance(0)
 		await advance(0)
 		assert.deepEqual(messages, [
-			{ type: "caption", text: mamakOrder },
-			...(deleted ? [{ type: "caption", text: interim }, { type: "caption", text: "", replace: 1 }] : []),
-			{ type: "caption", text: "可以吗？" },
+			{ type: "caption", text: latinCaption(mamakOrder) },
+			...(deleted ? [{ type: "caption", text: latinCaption(interim) }, { type: "caption", text: "", replace: 1 }] : []),
+			{ type: "caption", text: latinCaption("可以吗？") },
 			"done",
 		])
 	})
@@ -737,7 +744,7 @@ test("a joined question after a kept clause sees the corrected earlier time", as
 	await advance(2000)
 	stop("可以吗？", "two")
 	await advance(0)
-	assert.deepEqual(messages.at(-2), { type: "caption", text: mamakOrder + "可以吗？", replace: 1 })
+	assert.deepEqual(messages.at(-2), { type: "caption", text: latinCaption(mamakOrder + "可以吗？"), replace: 1 })
 	assert.deepEqual(requests.at(-1).messages.filter(m => m.role === "user").map(m => m.content), [
 		"Meet at nine.", mamakOrder + "可以吗？",
 	])
@@ -756,8 +763,8 @@ for (const [clause, ending] of [
 		stop(clause + ending)
 		await advance(0)
 		assert.deepEqual(messages, [
-			{ type: "caption", text: clause },
-			{ type: "caption", text: clause + ending, replace: 1 },
+			{ type: "caption", text: latinCaption(clause) },
+			{ type: "caption", text: latinCaption(clause + ending), replace: 1 },
 			"done",
 		])
 	})
@@ -771,9 +778,9 @@ test("Live can revise a question inside a multi-sentence delta", async t => {
 	stop("第一次是八点？第二次是九点。")
 	await advance(0)
 	assert.deepEqual(messages, [
-		{ type: "caption", text: "第一次是八点。" },
-		{ type: "caption", text: "第二次是九点。" },
-		{ type: "caption", text: "第一次是八点？", replace: 1, keep: 1 },
+		{ type: "caption", text: latinCaption("第一次是八点。") },
+		{ type: "caption", text: latinCaption("第二次是九点。") },
+		{ type: "caption", text: latinCaption("第一次是八点？"), replace: 1, keep: 1 },
 		"done",
 	])
 })
@@ -811,10 +818,10 @@ for (const waiting of [false, true]) {
 		await advance(0)
 		await advance(0)
 		assert.deepEqual(messages, [
-			{ type: "caption", text: clause + "，" },
-			...(waiting ? [] : [{ type: "caption", text: joined, replace: 1 }]),
-			{ type: "caption", text: clause + "。", replace: 1 },
-			{ type: "caption", text: "可以吗？" },
+			{ type: "caption", text: latinCaption(clause + "，") },
+			...(waiting ? [] : [{ type: "caption", text: latinCaption(joined), replace: 1 }]),
+			{ type: "caption", text: latinCaption(clause + "。"), replace: 1 },
+			{ type: "caption", text: latinCaption("可以吗？") },
 			"done",
 		])
 	})
@@ -852,4 +859,297 @@ test("Live ignores neutral punctuation changes but revises a question within a q
 	stop("Next. We meet at nine? Bring lunch.", "two")
 	await advance(0)
 	assert.deepEqual(messages.at(-2), { type: "caption", text: "We meet at nine? Bring lunch.", replace: 1 })
+})
+
+function heldStream(t, { response = "译文", speech } = {}) {
+	const service = stream(t, speech ? "zh-Hans" : "ms", response, undefined, speech)
+	return {
+		...service,
+		phrases: service.calls,
+		completed: (transcript, final = true, item = "1") =>
+			(final ? service.stop : service.complete)(transcript, item),
+		delta: (delta, item = "1") => service.delta(delta, item),
+	}
+}
+
+test("Live sends a complete amount and leaves later speech for the next translation", async t => {
+	const { delta, tick, phrases } = heldStream(t)
+	delta("共三")
+	tick(800)
+	assert.deepEqual(phrases, [])
+	delta("百千 我们下次再聊")
+	assert.deepEqual(phrases, ["共三百千"])
+	await setImmediate()
+	tick(1999)
+	assert.equal(phrases.length, 1)
+	tick(1)
+	assert.deepEqual(phrases, ["共三百千", "我们下次再聊"])
+})
+
+const malaysian = { profile: "zh-MY", terms: [] }
+
+test("a profiled Live correction includes its source and keeps the later caption", async t => {
+	const { delta, complete, advance, messages } = stream(t, "en", undefined, undefined, malaysian)
+	const draft = "RM 12.50 was due."
+	const corrected = "RM 13.50 was due."
+	const later = "We paid on Friday."
+	delta(draft + " ", "one")
+	await advance(2000)
+	delta(later, "one")
+	await advance(2000)
+	complete(corrected + " " + later, "one")
+	await advance(2000)
+	assert.deepEqual(messages, [
+		{ type: "caption", text: draft, source: draft },
+		{ type: "caption", text: later, source: later },
+		{ type: "caption", text: corrected, source: corrected, replace: 1, keep: 1 },
+	])
+})
+
+for (const [start, end, speech] of [
+	["大概两", "三千块"], ["六", "七十岁"], ["兩", "三萬塊"], ["十巴", "仙"],
+	["百分", "之五。"], ["RM 12", ".50。"], ["RM", " 15.70！"], ["１０至", "２０歲"],
+	["约三", "到五个月"], ["一百", "令吉"], ["二點", "五％"], ["七公", "斤"], ["八美", "元"],
+	["不能说", "明天一定有位。"], ["我没有要生", "孩子！"], ["我不想", "搭巴士。"],
+	["我还没有", "confirm。", malaysian], ["佢唔使", "等。", malaysian], ["我冇", "去。", malaysian],
+	["老板说 don't", " collect first.", malaysian], ["I’m not", " ready.", malaysian],
+	["他讲 tak", " payah tunggu。", malaysian], ["今天 bo", " eng。", malaysian],
+]) {
+	test("Live keeps together " + start + end, t => {
+		const { delta, tick, phrases } = heldStream(t, { speech })
+		delta(start)
+		tick(800)
+		tick(350)
+		assert.deepEqual(phrases, [])
+		delta(end)
+		assert.deepEqual(phrases, [start + end])
+	})
+}
+
+for (const [text, delay, speech] of [
+	["普通话和 English", 800], ["十巴仙", 800], ["有三。", 100], ["还剩五", 1300],
+	["他讲 tak", 800], ["要两块", 800], ["他说没有", 800, malaysian], ["叫 Pinot", 800, malaysian],
+]) {
+	test("Live waits " + delay + " ms for " + text, t => {
+		const { delta, tick, phrases } = heldStream(t, { speech })
+		delta(text)
+		tick(delay - 1)
+		assert.deepEqual(phrases, [])
+		tick(1)
+		assert.deepEqual(phrases, [text])
+	})
+}
+
+for (const [start, parts] of [
+	["一杯两块", ["半"]], ["一包三", ["块五", "十仙"]], ["我買三", ["塊", "豆腐"]],
+]) {
+	test("Malaysian Mandarin keeps the quantity intact in " + start + parts.join(""), async t => {
+		const { delta, tick, phrases } = heldStream(t, { speech: malaysian })
+		delta(start)
+		tick(800)
+		for (const part of parts) delta(part)
+		assert.deepEqual(phrases, [])
+		delta("，另外两")
+		const first = start + parts.join("") + "，"
+		assert.deepEqual(phrases, [first])
+		delta("百份。")
+		await setImmediate()
+		tick(2000)
+		assert.deepEqual(phrases, [first, "另外两百份。"])
+	})
+}
+
+test("Malaysian Mandarin keeps the original deadline after 块", t => {
+	const { delta, tick, phrases } = heldStream(t, { speech: malaysian })
+	delta("一包三")
+	tick(800)
+	delta("块五")
+	tick(499)
+	assert.deepEqual(phrases, [])
+	tick(1)
+	assert.deepEqual(phrases, ["一包三块五"])
+})
+
+test("currency and range fragments share one hold", t => {
+	const { delta, tick, phrases } = heldStream(t)
+	delta("RM 12")
+	tick(800)
+	for (const part of [".50", " - ", "RM", " 13", ".50"]) {
+		delta(part)
+		tick(90)
+	}
+	assert.deepEqual(phrases, [])
+	tick(50)
+	assert.deepEqual(phrases, ["RM 12.50 - RM 13.50"])
+})
+
+test("continuous speech can extend a number across packets only until the original deadline", t => {
+	const { delta, tick, phrases } = heldStream(t)
+	for (const part of ["先", "算", "总", "价"]) {
+		delta(part)
+		tick(700)
+	}
+	delta("三")
+	tick(400)
+	tick(200)
+	delta("百")
+	tick(299)
+	delta("千")
+	assert.deepEqual(phrases, [])
+	tick(1)
+	assert.deepEqual(phrases, ["先算总价三百千"])
+})
+
+for (const [start, rest] of [["巴", "士快到了"], ["百", "货公司开门了"], ["min", "imum"]]) {
+	test("a possible number continuation leaves the next word intact in " + start + rest, async t => {
+		const { delta, tick, phrases } = heldStream(t)
+		delta("还有三")
+		tick(800)
+		delta(start)
+		assert.deepEqual(phrases, [])
+		delta(rest)
+		assert.deepEqual(phrases, ["还有三"])
+		await setImmediate()
+		tick(2000)
+		assert.deepEqual(phrases, ["还有三", start + rest])
+	})
+}
+
+test("a correction can change the held words without renewing the deadline", t => {
+	const { delta, completed, tick, phrases } = heldStream(t)
+	delta("原本三")
+	tick(800)
+	tick(450)
+	completed("改成六", false)
+	delta("十", "2")
+	tick(49)
+	assert.deepEqual(phrases, [])
+	tick(1)
+	assert.deepEqual(phrases, ["改成六十"])
+})
+
+test("Stop translates the corrected held phrase immediately", async t => {
+	const { delta, completed, tick, advance, phrases, messages } = heldStream(t)
+	delta("我要付两")
+	tick(800)
+	completed("我要付两百")
+	await advance(0)
+	assert.deepEqual(phrases, ["我要付两百"])
+	assert.equal(messages.at(-1), "done")
+})
+
+test("only the unsent correction follows an in-flight amount", async t => {
+	const gate = Promise.withResolvers()
+	const { delta, completed, tick, advance, phrases, messages } = heldStream(t, { response: gate.promise })
+	delta("Total 是三")
+	tick(800)
+	delta("万。明天来")
+	tick(3000)
+	completed("total 是三万！下周来。")
+	assert.deepEqual(phrases, ["Total 是三万。"])
+	gate.resolve("Jumlahnya.")
+	await setImmediate()
+	await advance(0)
+	assert.deepEqual(phrases, ["Total 是三万。", "下周来。"])
+	assert.equal(messages.filter(message => message.type === "caption").length, 2)
+})
+
+test("Live cancels a hold on abort", t => {
+	const { delta, tick, phrases, controller } = heldStream(t)
+	delta("只剩五")
+	tick(800)
+	controller.abort()
+	tick(500)
+	assert.deepEqual(phrases, [])
+})
+
+test("held text still counts towards the backlog", t => {
+	const { delta, tick, phrases, messages } = heldStream(t)
+	delta("共五")
+	tick(800)
+	delta("x".repeat(1023))
+	tick(500)
+	assert.deepEqual(messages, ["backlog"])
+	assert.deepEqual(phrases, [])
+})
+
+for (const [start, parts] of [
+	["还要 RM 12", [".", "50"]],
+	["还差 300,", ["000", " 令吉"]],
+	["先付 1", ["2,", "000", " 令吉"]],
+	["等三", ["个", "月"]],
+	["约 3", [":", "30", " p", "m"]], ["明天 ８：", ["１５", "am"]],
+	["减 15", [" per", "cent"]], ["收 5", [" peratus"]], ["等 20", [" min", "utes"]],
+]) {
+	test("Live keeps separators and partial units in " + start + parts.join(""), t => {
+		const { delta, tick, phrases } = heldStream(t)
+		delta(start)
+		tick(800)
+		for (const part of parts) {
+			assert.deepEqual(phrases, [])
+			delta(part)
+			tick(75)
+		}
+		tick(500)
+		assert.deepEqual(phrases, [start + parts.join("")])
+	})
+}
+
+test("a resumed negative clause can finish within the phrase window", t => {
+	const { delta, tick, phrases } = heldStream(t)
+	delta("不能说")
+	tick(1190)
+	delta("校")
+	tick(250)
+	delta("车")
+	tick(500)
+	delta("每天")
+	tick(300)
+	delta("都迟到。下次再讲")
+	assert.deepEqual(phrases, ["不能说校车每天都迟到。"])
+})
+
+test("a negative clause can end with a time split at the colon", t => {
+	const { delta, tick, phrases } = heldStream(t, { speech: malaysian })
+	delta("还没有")
+	tick(800)
+	delta("confirm 3:")
+	delta("30 pm。明天再问")
+	assert.deepEqual(phrases, ["还没有confirm 3:30 pm。"])
+})
+
+test("a negative clause keeps a comma-split amount until the sentence ends", t => {
+	const { delta, tick, phrases } = heldStream(t, { speech: malaysian })
+	delta("还没有")
+	tick(800)
+	delta("付 RM 300,")
+	assert.deepEqual(phrases, [])
+	delta("000。明天再问")
+	assert.deepEqual(phrases, ["还没有付 RM 300,000。"])
+})
+
+test("continuous speech cannot extend a negative clause past the phrase limit and one hold", t => {
+	const { delta, tick, phrases } = heldStream(t)
+	delta("我不想")
+	tick(1200)
+	for (const word of ["明天", "再", "拿", "多", "一点"]) {
+		delta(word)
+		tick(499)
+	}
+	assert.deepEqual(phrases, [])
+	tick(5)
+	assert.deepEqual(phrases, ["我不想明天再拿多一点"])
+})
+
+test("time used to finish a clause does not accumulate in the next continuous phrase", async t => {
+	const { delta, tick, phrases } = heldStream(t)
+	delta("我不想")
+	tick(1200)
+	delta("迟到。")
+	await setImmediate()
+	for (const part of ["去", "那边", "的", "最后", "一班车"]) {
+		delta(part)
+		tick(560)
+	}
+	assert.deepEqual(phrases, ["我不想迟到。", "去那边的最后一班车"])
 })

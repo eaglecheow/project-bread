@@ -19,6 +19,7 @@ test("the Pages site points only at the configured HTTPS API origin", async t =>
 	assert.ok(files.includes("glossary.mjs"))
 	assert.ok(files.includes("hwmr.mjs"))
 	assert.ok(files.includes("pcm-worklet.mjs"))
+	assert.ok(files.includes("speech.mjs"))
 	assert.ok(files.includes("assets/pasture.png"))
 	for (const path of files.filter(path => /\.(?:html|css|mjs)$/.test(path))) {
 		const data = await readFile(join(output, path), "utf8")

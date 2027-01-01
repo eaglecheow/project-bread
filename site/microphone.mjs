@@ -1,7 +1,7 @@
 const WORKLET_URL = new URL("./pcm-worklet.mjs", import.meta.url)
 const FLUSH_TIMEOUT_MS = 500
 
-export async function startMicrophone({ signal, onAudio, onError, openStream }) {
+export async function startMicrophone({ signal, onAudio, onError, openStream, malaysian = false }) {
 	if (signal.aborted) throw signal.reason
 	const context = new AudioContext()
 	let finish
@@ -97,6 +97,7 @@ export async function startMicrophone({ signal, onAudio, onError, openStream }) 
 			numberOfOutputs: 0,
 			channelCount: 1,
 			channelCountMode: "explicit",
+			...(malaysian && !openStream ? { processorOptions: { malaysian: true } } : {}),
 		})
 		worklet.onprocessorerror = () => interrupt(new Error("Microphone processing failed"))
 		worklet.port.onmessage = ({ data }) => {

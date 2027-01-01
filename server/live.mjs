@@ -25,6 +25,63 @@ const han = /\p{Script=Han}/u
 const maxEndingDelay = 5000
 const maxPendingLength = 1024
 
+const livePauseMs = 800
+const phraseLimitMs = 3200
+const boundaryWaitMs = 500
+const numerals = /^[\p{Nd}〇零一二两兩三四五六七八九十百千万萬亿億廿]+/u
+const numberJoin = /^(?:(?:[.,:：，．到至点點~～–—-]|分之)\s*)?(?:(?:RM|MYR|[$¥￥])\s*)?/i
+const unfinishedAmount = /(?:[巴令美公个個点點]|(?<=\p{Nd})[.,:：．]|[个個]?小|分之?|[到至~～–—-]\s*(?:RM?|M(?:YR?)?|[$¥￥])?)$/iu
+const unit = /^(?:巴仙|令吉|[块塊][钱錢]?|美[元金]|[个個]?小[时時]|分[钟鐘]?|[点點][半钟鐘]|[个個][月人]?|公[斤里]|[元仙岁歲年月日天人米%％])/
+const unitWords = [
+	"ringgit", "sen", "kg", "km", "am", "pm", "percent", "peratus",
+	"min", "mins", "minute", "minutes", "hr", "hrs", "hour", "hours",
+]
+const punctuation = /^[.,!?;:。！？，、；：…]+/
+const mandarinWords = new Intl.Segmenter("zh", { granularity: "word" })
+
+function openBoundary(text, due, speech) {
+	const end = text.trimEnd()
+	if (/\p{Nd}[:：]\p{Nd}{2}\.$/u.test(end)) return
+	const amount = (speech && /[块塊]$/.test(end) ? end.slice(0, -1) : end.replace(unfinishedAmount, "")).trimEnd()
+	if (numerals.test(amount.at(-1) ?? "") || /(?:\b(?:RM|MYR)|[$¥￥])$/i.test(amount)) {
+		return { kind: "number", prefix: amount, due }
+	}
+	const negative = /(?:[不没沒别別]|(?:不|[没沒]有?)(?:想|要|能|会|會|敢|肯|可以|愿意|願意|是))\s*$/u
+	const needsObject = /(?:不|[没沒]有?)(?:(?:想|要)\p{Script=Han}|(?:能|是|可以)[说說讲講])\s*$/u
+	const mixedNegative = /(?:[还還][没沒]有|唔(?:使|係)?|冇|\b(?:bo|tak(?:\s+payah)?|tidak|jangan|belum|bukan|not|cannot|[a-z]+n['’]t))\s*$/iu
+	if (negative.test(text) || needsObject.test(text) || (speech && mixedNegative.test(text))) {
+		return { kind: "clause", prefix: text, due }
+	}
+}
+
+function clauseEnd(text, tail) {
+	const stop = /(?:[!?;。！？、；…]|[.,，:：](?=\P{Nd})|(?<!\p{Nd})[.,，]$)+/u.exec(tail)
+	if (stop) return text.length - tail.length + stop.index + stop[0].length
+}
+
+function boundaryEnd(text, held, speech) {
+	const tail = text.slice(held.prefix.length)
+	if (held.kind === "clause") return clauseEnd(text, tail)
+	let rest = tail.trimStart()
+	while (rest) {
+		const amount = rest.replace(numberJoin, "")
+		const digits = numerals.exec(amount)
+		if (!digits) break
+		rest = amount.slice(digits[0].length).trimStart()
+	}
+	if (speech && /^[块塊]/.test(rest)) return clauseEnd(text, rest)
+	if (!rest.trimEnd().replace(unfinishedAmount, "") || /^[.,:：．]$/.test(rest)) return
+	const latin = /^[a-z]+\b/i.exec(rest)?.[0].toLowerCase()
+	if (latin?.length === rest.length && unitWords.some(word => word.startsWith(latin))) return
+	const afterUnit = unitWords.includes(latin) ? rest.slice(latin.length) : rest.replace(unit, "")
+	const next = afterUnit.trimStart().replace(punctuation, "")
+	if (/^\p{Script=Han}/u.test(next)) {
+		const word = mandarinWords.segment(tail).containing(tail.length - next.length)
+		return held.prefix.length + word.index
+	}
+	return text.length - next.length
+}
+
 function clauseBoundary(text, english, batch) {
 	let end = 0
 	let sentence = 0
@@ -146,7 +203,7 @@ function revision(sent, transcript, joinSegment, lang) {
 	return { tail, change: { source, context, at, item, replace, keep: sent.slice(end) } }
 }
 
-export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr } = {}) {
+export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr, speech } = {}) {
 	const convert = chinese[lang]
 	const english = lang === "en"
 	const correct = liveCorrections(hwmr, lang, convert)
@@ -161,6 +218,8 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 	let shownTail = []
 	let translating = false
 	let timer
+	let held
+	let clauseDelay = 0
 	let complete = false
 	let item
 	let previousItem
@@ -205,10 +264,25 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 			timer = setTimeout(flush, complete ? 0 : Math.max(0, next - Date.now()))
 			return
 		}
-		const direct = convert && /^[\p{Script=Han}\p{N}\p{P}\p{S}\s]+$/u.test(pending) &&
+		const direct = !speech && convert && /^[\p{Script=Han}\p{N}\p{P}\p{S}\s]+$/u.test(pending) &&
 			(/[\p{Script=Han}\p{N}]/u.test(pending) || appendPunctuation)
 		if (!pending.trim() || (!direct && !/[\p{L}\p{N}]/u.test(pending))) {
+			held = undefined
 			if (complete) finish()
+			return
+		}
+		const phraseStart = first < next ? first - clauseDelay : first
+		if (held && !direct && !complete) {
+			if (!pending.startsWith(held.prefix)) {
+				held = openBoundary(pending, held.due, speech)
+				if (!held) return flush(pending.length)
+			}
+			const end = boundaryEnd(pending, held, speech)
+			if (end !== undefined) return flush(end)
+			const expiresAt = held.kind === "clause" && pending.length > held.prefix.length
+				? Math.min(phraseStart + phraseLimitMs + boundaryWaitMs, updated + livePauseMs)
+				: held.due + boundaryWaitMs
+			timer = setTimeout(() => flush(pending.length), Math.max(0, expiresAt - Date.now()))
 			return
 		}
 		const useClauses = english || (convert && hints && !direct && !/\p{Script=Han}/u.test(pending))
@@ -217,7 +291,7 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 		const boundary = clause?.end ?? 0
 		const sentence = english ? clause?.sentence : /[.!?。！？]\s*$/u.test(pending)
 		const firstClause = !started && boundary === pending.length
-		const pause = sentence ? 100 : firstClause ? 350 : 800
+		const pause = sentence ? 100 : firstClause ? 350 : livePauseMs
 		let due = (lang === "ms" ? Date.now() : updated) + pause
 		if (direct) {
 			due = Math.min(first + 450, due)
@@ -226,9 +300,15 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 			const openClause = weakComma.test(pending) && (!boundary || han.test(pending))
 			if (english && !sentence && (openClause || unfinished.test(pending))) due = updated + 1600
 			if (continuation && !sentence && !substantial(pending, 10)) due = Math.max(next, due) + 800
-			due = Math.max(next, Math.min(first + (continuation ? 4000 : 3200), due))
+			due = Math.max(next, Math.min(phraseStart + (continuation ? 4000 : phraseLimitMs), due))
 		}
-		timer = setTimeout(() => flush(boundary || pending.length, direct), complete ? 0 : Math.max(0, due - Date.now()))
+		timer = setTimeout(() => {
+			if (!direct && !complete && (!boundary || boundary === pending.length)) {
+				held = openBoundary(pending, due, speech)
+				if (held) return schedule()
+			}
+			return flush(boundary || pending.length, direct)
+		}, complete ? 0 : Math.max(0, due - Date.now()))
 	}
 
 	function joinedEnding(phrase) {
@@ -246,6 +326,8 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 
 	async function flush(end, direct) {
 		if (signal.aborted) return
+		clauseDelay = !direct && !correction && held?.kind === "clause" ? Math.min(boundaryWaitMs, Date.now() - held.due) : 0
+		held = undefined
 		let change = correction
 		correction = undefined
 		const request = new AbortController()
@@ -264,7 +346,7 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 				record.source += sameRecord ? ending : ending.slice(start)
 				phrase = earlier + ending
 				change = { context, replace: 1, keep: [], joining: true }
-			} else if (!convert && (english || start < end)) {
+			} else if ((!convert || speech) && (english || start < end)) {
 				record = { prefix: phrase.slice(0, start), source: phrase.slice(start), context: history, at: updated, item }
 			}
 			if (record) record.request = request
@@ -277,6 +359,7 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 		}
 		try {
 			let text = phrase
+			let result
 			if (!direct) {
 				rawTail = ""
 				shownTail = []
@@ -285,12 +368,13 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 				const timeout = AbortSignal.any([signal, request.signal, AbortSignal.timeout(12_000)])
 				const source = phrase.trim()
 				const context = recent(change?.context ?? history)
-				text = /[\p{L}\p{N}]/u.test(source) ? await translate(source, lang, key, {
+				result = /[\p{L}\p{N}]/u.test(source) ? await translate(source, lang, key, {
 					signal: timeout, live: true, terms: hints?.forPhrase(chinese["zh-Hans"](source)),
-					context,
-				}) : ""
+					context, speech,
+				}) : { text: "" }
+				text = result.text
 				if (request.signal.aborted || signal.aborted) return
-				if (!text && change?.joining) return
+				if (!text && !result.missing && change?.joining) return
 				if (english) {
 					record.exchange = text ? exchange(text, record.at, source) : undefined
 					last = record
@@ -302,14 +386,14 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 					}
 				}
 			}
-			if (text || change?.replace) {
+			if (text || result?.missing || change?.replace) {
 				const message = direct ? directDelta(text) : {
-					type: "caption", text: correct(convert ? convert(text) : text).text,
+					type: "caption", ...result, text: correct(convert ? convert(text) : text).text,
 				}
 				if (change?.replace) message.replace = change.replace
 				const keep = change?.keep.filter(part => part.visible).length
 				if (keep) message.keep = keep
-				if (record) record.visible = Boolean(text)
+				if (record) record.visible = Boolean(text || result?.missing)
 				started = true
 				appendPunctuation = direct || !/[.!?。！？]["”’」』]*\s*$/u.test(message.text)
 				send(message)

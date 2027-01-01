@@ -18,8 +18,8 @@ async function service(t, respond, bindings = {}, translation) {
 		if (request.method === "POST") {
 			call.body = await request.json()
 			const text = typeof translation === "function"
-				? await translation(call.body.messages.at(-1).content)
-				: translation ?? (call.body.response_format ? "Translation" : "译文")
+				? await translation(call.body.messages.at(-1).content, call.body)
+				: translation ?? (call.body.response_format || /Malay \(Bahasa Melayu\)/.test(call.body.messages[0].content) ? "Translation" : "译文")
 			const content = call.body.response_format ? JSON.stringify({ text }) : text
 			return Response.json({ choices: [{ message: { content } }] })
 		}
@@ -55,10 +55,10 @@ async function service(t, respond, bindings = {}, translation) {
 	}
 	const { token, expiresAt } = await join()
 
-	const upgrade = (source = origin, path = "stream") => worker.dispatchFetch(api + path, {
-		headers: { Origin: source, Upgrade: "websocket" },
+	const upgrade = (source = origin, path = "stream", headers) => worker.dispatchFetch(api + path, {
+		headers: { Origin: source, Upgrade: "websocket", ...headers },
 	})
-	async function open(options = {}) {
+	async function open(options = {}, length = 0) {
 		const { webSocket: socket } = await upgrade()
 		socket.accept()
 		const messages = new ReadableStream({
@@ -69,7 +69,8 @@ async function service(t, respond, bindings = {}, translation) {
 				socket.addEventListener("close", () => controller.close())
 			},
 		}).getReader()
-		socket.send(JSON.stringify({ token, lang: "zh", mode: "realtime", ...options }))
+		const opening = typeof options === "string" ? options : JSON.stringify({ token, lang: "zh", mode: "realtime", ...options })
+		socket.send(opening.padEnd(length))
 		const read = async () => (await messages.read()).value
 		return { socket, read }
 	}
@@ -92,6 +93,101 @@ test("only a member on the allowed origin can start a supported stream", options
 		assert.equal(await read(), undefined)
 	}
 	assert.equal(calls.length, 0)
+})
+
+test("a stream accepts speech only in a bounded, valid Live opening message", options, async t => {
+	const { upgrade, open, calls } = await service(t, undefined, { DAILY_CAPTION_LIMIT: 1 })
+	const speech = { profile: "zh-MY", terms: [] }
+	const live = { mode: "live", lang: "en" }
+	const headers = { "X-Bread-Speech": encodeURIComponent(JSON.stringify(speech)) }
+	assert.equal((await upgrade(origin, "stream", headers)).status, 400)
+	assert.equal((await upgrade(origin, "stream?speech=zh-MY")).status, 400)
+	for (const [input, length] of [
+		["{"], ["null"], [{ speech }], [{ speech: null }], [{ ...live, speech: null }],
+		[{ ...live, speech: { ...speech, terms: ["bad\nterm"] } }],
+		[{ ...live, speech: { ...speech, glossary: [] } }], [{ ...live, source: "forged" }],
+		[live, 257], [{ ...live, speech }, 769],
+	]) {
+		const { read } = await open(input, length)
+		assert.deepEqual(await read(), { type: "error", error: "invalid_request" })
+		assert.equal(await read(), undefined)
+	}
+	assert.equal(calls.length, 0)
+	const { socket, read } = await open({ ...live, speech }, 768)
+	assert.deepEqual(await read(), { type: "ready" })
+	socket.send("stop")
+	assert.deepEqual(await read(), { type: "done" })
+	assert.equal(calls.length, 1)
+})
+
+test("each Live listener's speech settings stay on that socket through translation", options, async t => {
+	const transcript = "先搭火车。"
+	const text = "Take the train first."
+	const { open, calls, join } = await service(t, ({ type }, send) => {
+		if (type === "input_audio_buffer.commit") {
+			send({ type: "conversation.item.input_audio_transcription.completed", item_id: "1", transcript })
+		}
+	}, {}, text)
+	const terms = ["KTM Komuter", "金马仑", "Cafe\u0301", ...Array(5).fill("新".repeat(32))]
+	const settings = { mode: "live", lang: "en" }
+	const first = await open({ ...settings, speech: { profile: "zh-MY", terms } })
+	assert.deepEqual(await first.read(), { type: "ready" })
+	const other = await open({ ...settings, token: (await join()).token })
+	assert.deepEqual(await other.read(), { type: "ready" })
+	const [enabled, normal] = calls.map(call => call.messages[0].session.audio.input.transcription)
+	assert.deepEqual(enabled.languages, ["en", "zh", "ms"])
+	assert.match(enabled.prompt, /Malaysian Mandarin/)
+	assert.ok(enabled.prompt.includes(JSON.stringify(terms)))
+	assert.deepEqual(normal.languages, ["en", "zh"])
+	assert.match(normal.prompt, /Malaysian Mandarin/)
+	assert.doesNotMatch(normal.prompt, /KTM Komuter/)
+	for (const [{ socket, read }, result] of [[first, { text, source: transcript }], [other, { text }]]) {
+		socket.send(frame)
+		socket.send("stop")
+		assert.deepEqual(await read(), { type: "caption", ...result })
+		assert.deepEqual(await read(), { type: "done" })
+	}
+	const [system, user] = calls[2].body.messages
+	assert.match(system.content, /Malaysian Mandarin/)
+	assert.doesNotMatch(system.content, /KTM Komuter/)
+	assert.deepEqual(JSON.parse(user.content), { transcript, terms })
+	assert.doesNotMatch(calls[3].body.messages[0].content, /KTM Komuter/)
+	assert.equal(calls[3].body.messages[1].content, transcript)
+})
+
+test("Live marks a missing caption and translates the next phrase on the same stream", options, async t => {
+	const { open, calls } = await service(t, ({ type }, send) => {
+		const base = "conversation.item.input_audio_transcription."
+		if (type === "input_audio_buffer.append") send({ type: base + "delta", item_id: "1", delta: "不去。" })
+		if (type === "input_audio_buffer.commit") {
+			send({ type: base + "completed", item_id: "1", transcript: "不去。明天再说。" })
+		}
+	}, {}, source => source === "不去。" ? "不去。" : "We'll decide tomorrow.")
+	const { socket, read } = await open({ mode: "live", lang: "en", speech: { profile: "zh-MY", terms: [] } })
+	assert.deepEqual(await read(), { type: "ready" })
+	socket.send(frame)
+	assert.deepEqual(await read(), { type: "caption", text: "", missing: true, source: "不去。" })
+	socket.send("stop")
+	assert.deepEqual(await read(), { type: "caption", text: "We'll decide tomorrow.", source: "明天再说。" })
+	assert.deepEqual(await read(), { type: "done" })
+	assert.deepEqual(calls.slice(1).map(call => call.body.messages[1].content), ["不去。", "不去。", "明天再说。"])
+})
+
+test("Live sends no caption for an empty transcript or an empty translation", options, async t => {
+	const transcripts = [" ", "听不清。"]
+	const { open, calls } = await service(t, ({ type }, send) => {
+		if (type === "input_audio_buffer.commit") {
+			send({ type: "conversation.item.input_audio_transcription.completed", item_id: "1", transcript: transcripts.shift() })
+		}
+	}, {}, "")
+	for (const count of [1, 3]) {
+		const { socket, read } = await open({ mode: "live", lang: "en", speech: { profile: "zh-MY", terms: [] } })
+		assert.deepEqual(await read(), { type: "ready" })
+		socket.send(frame)
+		socket.send("stop")
+		assert.deepEqual(await read(), { type: "done" })
+		assert.equal(calls.length, count)
+	}
 })
 
 test("Realtime Translate forwards exact PCM, returns only text and drains through session.closed", options, async t => {
@@ -236,11 +332,14 @@ test("Live keeps church context but applies only saved preset corrections after 
 })
 
 test("Live applies a correction-only glossary to Chinese translations and leaves Malay unchanged", options, async t => {
+	let transcript = "Welcome."
 	const { open, join, calls } = await service(t, ({ type }, send) => {
 		if (type === "input_audio_buffer.commit") {
-			send({ type: "conversation.item.input_audio_transcription.completed", item_id: "1", transcript: "Welcome." })
+			send({ type: "conversation.item.input_audio_transcription.completed", item_id: "1", transcript })
 		}
-	}, {}, "教會生活和神的经济。")
+	}, {}, (_, request) => request.messages[0].content.includes("Malay (Bahasa Melayu)")
+		? request.messages.at(-1).content === "Welcome." ? "Selamat datang." : "教會生活和神的经济。"
+		: "教會生活和神的经济。")
 	const { token } = await join([
 		{ lang: "zh", from: "教会生活", to: "召会生活" },
 		{ lang: "zh", from: "神的经济", to: "私密" },
@@ -248,7 +347,7 @@ test("Live applies a correction-only glossary to Chinese translations and leaves
 	for (const [lang, text] of [
 		["zh-Hans", "召会生活和神的经济。"],
 		["zh-Hant", "召會生活和神的經濟。"],
-		["ms", "教會生活和神的经济。"],
+		["ms", "Selamat datang."],
 	]) {
 		const { socket, read } = await open({ mode: "live", lang, token })
 		assert.equal((await read()).type, "ready")
@@ -257,6 +356,14 @@ test("Live applies a correction-only glossary to Chinese translations and leaves
 		assert.deepEqual(await read(), { type: "caption", text })
 		assert.equal((await read()).type, "done")
 	}
+	transcript = "Hello."
+	const { socket, read } = await open({ mode: "live", lang: "ms", token })
+	assert.equal((await read()).type, "ready")
+	socket.send(frame)
+	socket.send("stop")
+	assert.deepEqual(await read(), { type: "caption", text: "", missing: true })
+	assert.equal((await read()).type, "done")
+	assert.deepEqual(calls.slice(-2).map(call => call.body.messages.at(-1).content), [transcript, transcript])
 	assert.doesNotMatch(JSON.stringify(calls), /church|Morning Revival|keywords|召会|教会|私密/)
 })
 
@@ -276,7 +383,9 @@ test("only saved, unedited HWMR pairs can reach Live through a meeting token", o
 	const selected = await join([...custom, { lang: "en-zh", from: "firstborn Son of God", to: "神的长子" }])
 	const other = await join(custom)
 	for (const token of [selected.token, other.token]) {
-		const { socket, read } = await open({ mode: "live", lang: "ms", token, prompt: "private prompt", keywords: ["三一神"] })
+		const rejected = await open({ mode: "live", lang: "ms", token, prompt: "private prompt", keywords: ["三一神"] })
+		assert.deepEqual(await rejected.read(), { type: "error", error: "invalid_request" })
+		const { socket, read } = await open({ mode: "live", lang: "ms", token })
 		assert.equal((await read()).type, "ready")
 		socket.send(frame)
 		socket.send("stop")
@@ -345,13 +454,13 @@ for (const [draft, final, published = draft] of [
 				send({ type: base + "delta", item_id: "1", delta: "地点在吉隆坡。" })
 				send({ type: base + "completed", item_id: "1", transcript: final })
 			}
-		}, {}, text => text)
+		}, {}, text => text === published ? "Initial translation." : "Revised translation.")
 		const { socket, read } = await open({ mode: "live", lang: "en" })
 		assert.equal((await read()).type, "ready")
 		socket.send(frame)
-		assert.deepEqual(await read(), { type: "caption", text: published })
+		assert.deepEqual(await read(), { type: "caption", text: "Initial translation." })
 		socket.send("stop")
-		assert.deepEqual(await read(), { type: "caption", text: final, replace: 1 })
+		assert.deepEqual(await read(), { type: "caption", text: "Revised translation.", replace: 1 })
 		assert.deepEqual(await read(), { type: "done" })
 		assert.deepEqual(calls.slice(1).map(call => call.body.messages.at(-1).content), [published, final])
 	})

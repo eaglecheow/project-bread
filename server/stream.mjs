@@ -2,6 +2,7 @@ import { LANGUAGES, transcriptionPrompt } from "./caption.mjs"
 import { hwmrContext, liveHints } from "./hwmr.mjs"
 import { liveTranslation } from "./live.mjs"
 import { liveInput } from "./live-input.mjs"
+import { validSpeech } from "../site/speech.mjs"
 
 const baseUrl = "https://api.openai.com/v1/realtime"
 const frameMs = 200
@@ -11,14 +12,14 @@ const modes = {
 	live: {
 		url: baseUrl + "?intent=transcription",
 		languages: Object.keys(LANGUAGES),
-		configure: (lang, hints) => ({
+		configure: ({ lang, hints, speech }) => ({
 			type: "transcription",
 			audio: { input: {
 				format: { type: "audio/pcm", rate: 24_000 },
 				transcription: {
 					model: "gpt-live-transcribe",
-					languages: ["en", "zh"],
-					prompt: transcriptionPrompt(lang, true) +
+					languages: speech ? ["en", "zh", "ms"] : ["en", "zh"],
+					prompt: transcriptionPrompt(lang, true, speech) +
 						(hints ? " " + hwmrContext : ""),
 					...(hints && { keywords: hints.keywords }),
 				},
@@ -31,7 +32,7 @@ const modes = {
 	realtime: {
 		url: baseUrl + "/translations?model=gpt-realtime-translate",
 		languages: ["en", "ms", "zh"],
-		configure: language => ({ audio: { output: { language } } }),
+		configure: ({ lang }) => ({ audio: { output: { language: lang } } }),
 		append: "session.input_audio_buffer.append",
 		stop: "session.close",
 	},
@@ -118,8 +119,19 @@ export function streamCaptions(key, authorize) {
 		}
 	}
 
-	async function connect({ mode, lang, token }) {
+	async function connect(data) {
 		phase = "opening"
+		if (typeof data !== "string" || data.length > 768) return finish("invalid_request")
+		let settings
+		try {
+			settings = JSON.parse(data)
+		} catch {
+			return finish("invalid_request")
+		}
+		if (!settings || typeof settings !== "object" || Array.isArray(settings)) return finish("invalid_request")
+		const { mode, lang, token, speech, ...extra } = settings
+		if (Object.keys(extra).length || (speech === undefined && data.length > 256)) return finish("invalid_request")
+		if (speech !== undefined && (mode !== "live" || !validSpeech(speech))) return finish("invalid_request")
 		if (typeof mode !== "string" || !Object.hasOwn(modes, mode)) return finish("invalid_request")
 		protocol = modes[mode]
 		if (!protocol.languages.includes(lang) || typeof token !== "string" || !/^[a-f0-9-]{36}$/i.test(token)) {
@@ -148,7 +160,7 @@ export function streamCaptions(key, authorize) {
 		})
 		const hints = liveHints(result.hwmr)
 		if (protocol === modes.live) {
-			transcribe = liveTranslation(lang, key, signal, send, finish, { hints, hwmr: result.hwmr })
+			transcribe = liveTranslation(lang, key, signal, send, finish, { hints, hwmr: result.hwmr, speech })
 			if (lang === "en" || lang === "zh-Hans" || lang === "zh-Hant") {
 				input = liveInput({
 					append, commit, finish, signal,
@@ -159,7 +171,7 @@ export function streamCaptions(key, authorize) {
 				})
 			}
 		}
-		upstream({ type: "session.update", session: protocol.configure(lang, hints) })
+		upstream({ type: "session.update", session: protocol.configure({ lang, hints, speech }) })
 		let renewing = false
 		budget = setInterval(async () => {
 			if (renewing) return fail()
@@ -182,8 +194,8 @@ export function streamCaptions(key, authorize) {
 	socket.addEventListener("message", async ({ data }) => {
 		if (signal.aborted) return
 		try {
-			if (phase === "auth" && typeof data === "string" && data.length <= 256) {
-				await connect(JSON.parse(data))
+			if (phase === "auth") {
+				await connect(data)
 				return
 			}
 			if (phase !== "listening") return finish("invalid_request")

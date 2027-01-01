@@ -7,7 +7,7 @@ Bread turns mixed English and Mandarin speech into live text. Each listener choo
 ## At a meeting
 
 1. The host opens **Admin login**, enters the admin password and can [add meeting terms](#use-the-meeting-glossary) before selecting **Generate code**. Share the six-character code privately. The expiry time appears below the code in the host’s local time.
-2. Enter the code on your own device. Choose a [caption mode and language](docs/captions.png). The globe switches the interface between English and Simplified Chinese.
+2. Enter the code on your own device. Choose a [caption mode and language](docs/captions.png). For mixed local speech, try [Malaysian Mandarin](#use-malaysian-mandarin). The globe switches the interface between English and Simplified Chinese.
 3. Get everyone’s consent before choosing **Start microphone**. Grant the browser permission. Each listener’s microphone picks up the room independently. The host does not broadcast a shared audio feed.
 4. Use **A−** and **A+** to adjust text size. In Standard mode, you can change language for the next clip.
 5. **Stop microphone** turns off the mic immediately and finishes pending captions. **Leave meeting** cancels pending work and clears the text. The browser also clears it when the session expires or the page closes.
@@ -20,7 +20,7 @@ Each listener starts in **Standard**. To change modes or switch languages while 
 
 | Mode | How captions arrive | Languages |
 | --- | --- | --- |
-| Standard | Bread transcribes and translates short clips after pauses or every six seconds of continuous speech. | English, Simplified Chinese, Traditional Chinese, Bahasa Melayu |
+| Standard | Bread transcribes and translates short clips after a pause or when the buffer reaches six seconds. | English, Simplified Chinese, Traditional Chinese, Bahasa Melayu |
 | Live + translate | OpenAI transcribes a continuous stream. Bread translates each phrase with matching HWMR terms and applies saved preset corrections. Mandarin speech can go straight to Chinese captions. | Same as Standard |
 | Realtime Translate | OpenAI translates the stream directly. The text appears as it arrives. | English, Chinese without a script choice, Bahasa Melayu |
 
@@ -29,6 +29,18 @@ Both streaming modes send audio during pauses. Stop the microphone during breaks
 For English captions, Standard and Live + translate use examples of Malaysian Mandarin mixed with English and Malay. They also use up to two recent captions to interpret the next phrase. For example, after a discussion about a church meeting, 交通 can mean “fellowship”. On a drive to Johor Bahru it can mean “traffic”.
 
 In the last second of a six-second clip, Standard can send the clip after 120 ms of quiet. Live + translate waits briefly for endings such as 可以吗 before it translates a request. If the final transcript changes a statement to a question or corrects a time, Live updates the caption in place. Realtime Translate uses a separate model.
+
+### Use Malaysian Mandarin
+
+In **Standard** or **Live + translate**, turn on **Malaysian Mandarin** before you start the microphone. This optional setting describes how people speak. You can choose any caption language. Stop the microphone to change the setting or its topic words. Both reset when you leave the meeting.
+
+The setting adds guidance for conversations that mix Mandarin, English, Malay, Cantonese and Hokkien. Bread asks the models to preserve questions, refusals, corrections, local units and names. Live recognition also listens for Malay alongside English and Mandarin.
+
+Leave **Topic words** empty at first. If Bread misses a name, open **Topic words**, enter one spelling per line and choose **Save**. Try `KTM Komuter` or `DuitNow`. Use up to eight entries with at most 32 characters each. This list belongs to the listener. It is separate from the host’s meeting glossary. Bread sends these spellings to OpenAI when you use the setting. Leave out private notes.
+
+Choose **Review** beside a translated caption to see what the recognizer heard. Highlights point to amounts, dates and negations. **Check unit** warns that the recognizer may have confused a percentage with a price in sen. Confirm important details with the speaker. The transcript can also be wrong.
+
+Edit the caption and choose **Save** to change the line in this tab. Bread keeps your edits local and excludes them from the context for later translations.
 
 ### Look up HWMR terms
 
@@ -86,7 +98,7 @@ Open [http://127.0.0.1:8787](http://127.0.0.1:8787). Use that exact address so i
 
 GitHub Pages serves the static files. The Cloudflare Worker validates the password, enforces deadlines and usage limits, and calls OpenAI. Its SQLite-backed Durable Object keeps access state across Worker restarts. A static site alone cannot protect the API key.
 
-Deploy the Worker before you publish the Pages client. Older Workers reject Standard clips that include recent captions. The updated Worker still accepts audio alone. Reload older tabs before you join so Live can replace a corrected line in place.
+Deploy the Worker before you publish the Pages client. The Worker needs to accept Standard clips with recent captions, allow the `X-Bread-Speech` header for Standard and accept the optional `speech` field in the Live opening message. It still accepts older clients that send audio alone. Reload older tabs before you join so Live can replace a corrected line in place.
 
 For the 300-pair glossary, update the Worker before you publish the client. Older Workers reject bilingual entries and lists over 50 pairs. Listeners who joined before the Worker update must rejoin to use HWMR hints in Live + translate.
 
@@ -119,10 +131,12 @@ To inspect the static output locally, run `BREAD_API_ORIGIN=https://project-brea
 
 ## Privacy, cost and limits
 
-- Bread holds session tokens, the meeting glossary and the latest 120 captions in tab memory. It does not save audio or captions to a database. The Worker stores each code’s optional glossary as plain text alongside the hashed code. It also stores hashes of tokens and client addresses, expiry times and counters for authentication and rate limits. It discards expired records on subsequent access.
+- Bread holds session tokens, the meeting glossary, topic words and the latest 120 captions in tab memory. Captions available for review include recognized speech and local edits. It does not save audio or captions to a database. The Worker stores each code’s optional glossary as plain text alongside the hashed code. It also stores hashes of tokens and client addresses, expiry times and counters for authentication and rate limits. It discards expired records on subsequent access.
 - For English, Bread can send OpenAI the last two captions from the same microphone run, up to 30 seconds old. Standard sends up to 320 characters of each English caption with the next clip. Live + translate also sends up to 240 characters of the corresponding transcript per caption. This adds input tokens. Changing the target language or restarting the microphone clears the context, even if earlier captions remain on screen.
-- Each active listener uses the project’s API quota. The Worker sends audio to OpenAI. Standard and Live + translate also send transcripts for translation. Only Live + translate sends matching built-in HWMR terms to OpenAI. Custom pairs, edited pairs, and caption corrections stay in Bread. Glossary hints add input tokens to translation requests. Review [OpenAI’s data controls](https://platform.openai.com/docs/guides/your-data) before using Bread with sensitive conversations. Automated captions can contain errors.
-- Standard accepts mono, 16 kHz, 16-bit PCM WAV clips up to eight seconds. The Worker rejects malformed clips and skips digital silence.
+- Each active listener uses the project’s API quota. The Worker sends audio to OpenAI. Standard and Live + translate also send transcripts for translation. Only Live + translate sends matching built-in HWMR terms to OpenAI. Custom glossary pairs, edited pairs, and glossary corrections stay in Bread. Optional listener topic words go to OpenAI with Malaysian Mandarin enabled. Glossary hints add input tokens to translation requests. Review [OpenAI’s data controls](https://platform.openai.com/docs/guides/your-data) before using Bread with sensitive conversations. Automated captions can contain errors.
+- Standard accepts mono, 16 kHz, 16-bit PCM WAV clips up to eight seconds. The Worker rejects malformed clips and skips digital silence. If the buffer reaches six seconds with Malaysian Mandarin enabled, Standard looks for a quiet 60 ms interval in the last second. It carries the remaining audio into the next clip. This can increase the number of uploads.
+- Live can wait up to 500 ms longer for a split quantity or negative phrase. Stop releases any remaining text. A translation already in progress or the interval between requests can add delay.
+- Standard and Live retry a malformed translation once within the original timeout. If the retry still contains a detected label, explanation or Chinese characters in English or Malay, Bread marks the caption as unavailable. Longer prompts and retries can increase OpenAI costs.
 - Streaming modes send continuous 24 kHz mono PCM16 audio, including silence, in 200 ms frames through the Worker’s `/api/stream` WebSocket. Silence can incur charges. Each stream ends after 55 minutes, when access expires, or after eight seconds without frames. Start again to continue if your meeting is still active. Stop allows up to 12 seconds for final captions. Leaving cancels the stream.
 - `DAILY_CAPTION_LIMIT` in [wrangler.jsonc](wrangler.jsonc) defaults to 18,000 units across all listeners in a 24-hour window starting with the first use. One authorized clip attempt or stream start costs one unit. A stream uses another unit every three seconds. Rejoining or generating a new code cannot reset the limit. Actual charges depend on audio duration and model usage.
 
@@ -147,6 +161,10 @@ npx wrangler deploy --dry-run
 ```
 
 The tests use simulated audio, a local Workers runtime and intercepted provider calls. They need no real credentials. The browser test runs the client under `/project-bread/` against a separate loopback HTTPS Worker. Set `CHROMIUM_PATH` to use an existing Chromium executable. On Linux the test also detects `/usr/bin/chromium`.
+
+Run `node scripts/check-malaysian.mjs` to list [24 written Malaysian Mandarin cases](test/fixtures/malaysian-mandarin.tsv) and two meanings to check per case. This runs offline. The examples cover conversation, travel, food, work, family, prices and time.
+
+For an **optional paid translation comparison**, set `OPENAI_API_KEY_TEST` and run `node --use-env-proxy scripts/check-malaysian.mjs 07 --paid`. Replace `07` with another two-digit case number or `all`. Each case sends the same written line for four English captions, with Malaysian Mandarin off and on in each mode. A format retry can raise this to eight requests per case, or 192 for all cases. This check excludes speech recognition, microphone timing and meeting audio. Compare the captions with both meanings in each row.
 
 For an **optional paid check of Standard**, set `OPENAI_API_KEY_TEST` in your shell and run `npm run check:live`. The script sends one synthetic English and Mandarin clip for each target language. It checks both parts of “Good morning, everyone. 今天我们一起学习。” The fixture was synthesized with eSpeak NG. It contains no meeting audio and stays outside the Pages build.
 
