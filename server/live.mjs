@@ -19,6 +19,11 @@ const unfinished = /(?:然后|然後|还有|還有|但是|所以|因为|因為|�
 const sentenceEnd = /[.!?。！？]["'”’」』)）]*\s*$/u
 const question = /[?？][.!?。！？]*["'”’」』)）]*\s*$/u
 const questionEnding = /^[\s,，]*(?:可以\s*)?[吗嗎]\s*(?:[?？]|$)/u
+const mandarinEnding = /^[\s,，]*(?:(?:(?:可以|[对對])\s*)?[吗嗎]|了)\s*(?:[.!?。！？]["'”’」』)）]*\s*|$)/u
+const weakComma = /[,，]\s*$/u
+const han = /\p{Script=Han}/u
+const maxEndingDelay = 5000
+const maxPendingLength = 1024
 
 function clauseBoundary(text, english) {
 	let end = 0
@@ -35,7 +40,7 @@ function clauseBoundary(text, english) {
 		end = mark.index + mark[0].length
 		if (english && sentenceEnd.test(mark[0])) {
 			sentence = end
-			if (question.test(mark[0]) || questionEnding.test(text.slice(end))) break
+			if (question.test(mark[0]) || mandarinEnding.test(text.slice(end))) break
 		}
 	}
 	if (sentence) return { end: sentence, sentence: true }
@@ -45,32 +50,34 @@ function clauseBoundary(text, english) {
 
 const words = /\p{N}+(?:[.:：,]\p{N}+)*|[\p{Script=Latin}\p{M}]+|\p{L}/gu
 
-function untranslatedSuffix(transcript, sent, revisionLang) {
-	if (!sent) return transcript
+function matchPhrase(transcript, source, lang) {
+	if (!source) return { tail: transcript }
 	transcript = transcript.trimStart()
-	sent = sent.trimStart()
-	const exact = transcript.startsWith(sent)
-	if (!revisionLang && exact) return transcript.slice(sent.length)
-	const tokens = revisionLang ? words : /[\p{L}\p{M}\p{N}]/gu
-	const prefix = sent.match(tokens) ?? []
+	source = source.trimStart()
+	const exact = transcript.startsWith(source)
+	if (!lang && exact) return { tail: transcript.slice(source.length) }
+	const tokens = lang ? words : /[\p{L}\p{M}\p{N}]/gu
+	const prefix = source.match(tokens) ?? []
 	let index = 0
 	let end = 0
 	for (const match of transcript.matchAll(tokens)) {
 		if (index === prefix.length) {
-			if (revisionLang && end && questionEnding.test(transcript.slice(end))) return null
-			return transcript.slice(exact && revisionLang !== "en" ? sent.length : match.index)
+			if (lang === "en" && end && han.test(source)) {
+				const ending = mandarinEnding.exec(transcript.slice(end))?.[0]
+				if (ending) return result(end + ending.length, true)
+			} else if (lang && end && questionEnding.test(transcript.slice(end))) return
+			return result(exact && lang !== "en" ? source.length : match.index)
 		}
-		if (match[0].toLowerCase() !== prefix[index++].toLowerCase()) return null
+		if (match[0].toLowerCase() !== prefix[index++].toLowerCase()) return
 		end = match.index + match[0].length
 	}
-	return index === prefix.length ? "" : null
-}
+	if (index === prefix.length) return result(transcript.length)
 
-function matchPhrase(transcript, source, lang) {
-	const tail = untranslatedSuffix(transcript, source, lang)
-	if (tail === null) return
-	const matched = transcript.slice(0, transcript.length - tail.length).trimEnd()
-	return { tail, matched, changed: lang === "en" && question.test(source) !== question.test(matched) }
+	function result(end, addedEnding = false) {
+		const matched = transcript.slice(0, end).trimEnd()
+		const changed = addedEnding || (lang === "en" && question.test(source) !== question.test(matched))
+		return { tail: transcript.slice(end), matched, changed }
+	}
 }
 
 function revision(sent, transcript, joinSegment, lang) {
@@ -86,10 +93,12 @@ function revision(sent, transcript, joinSegment, lang) {
 			}
 			break
 		}
+		if (lang === "en") phrase.source = match.matched
 		transcript = match.tail
 		first++
 	}
 	if (first === sent.length) return { tail: transcript }
+	const unmatched = transcript
 	let end = sent.length
 	while (end > first && !sent[end - 1].prefix) {
 		const source = sent[end - 1].source.trim()
@@ -103,14 +112,23 @@ function revision(sent, transcript, joinSegment, lang) {
 		transcript = transcript.slice(0, start).trimEnd()
 		end--
 	}
+	const record = sent[first]
+	if (record.joinedEnding) {
+		const ending = mandarinEnding.exec(transcript)?.[0] ?? ""
+		if (transcript.slice(ending.length).trim()) {
+			tail = unmatched.slice(ending.length)
+			end = sent.length
+		}
+		transcript = ending
+	}
 	let replace = 0
 	for (const phrase of sent.slice(first, end)) {
 		phrase.request?.abort()
 		if (phrase.visible) replace++
 	}
-	const { prefix, context, at } = sent[first]
+	const { prefix, context, at, item } = record
 	const source = joinSegment(prefix, transcript)
-	return { tail, change: { source, context, at, replace, keep: sent.slice(end) } }
+	return { tail, change: { source, context, at, item, replace, keep: sent.slice(end) } }
 }
 
 export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr } = {}) {
@@ -130,8 +148,10 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 	let timer
 	let complete = false
 	let item
+	let previousItem
 	let draft = ""
 	let sent = []
+	let last
 	let correction
 	signal.addEventListener("abort", () => clearTimeout(timer))
 
@@ -187,7 +207,7 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 			due = Math.min(first + 450, due)
 		} else {
 			const continuation = english && started
-			const openClause = /[,，]\s*$/u.test(pending) && (!boundary || /\p{Script=Han}/u.test(pending))
+			const openClause = weakComma.test(pending) && (!boundary || han.test(pending))
 			if (english && !sentence && (openClause || unfinished.test(pending))) due = updated + 1600
 			if (continuation && !sentence && !substantial(pending, 10)) due = Math.max(next, due) + 800
 			due = Math.max(next, Math.min(first + (continuation ? 4000 : 3200), due))
@@ -195,30 +215,49 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 		timer = setTimeout(() => flush(boundary || pending.length, direct), complete ? 0 : Math.max(0, due - Date.now()))
 	}
 
+	function joinedEnding(phrase) {
+		if (!last?.visible || first - last.at > maxEndingDelay) return
+		const ending = mandarinEnding.exec(phrase)?.[0]
+		if (!ending) return
+		const earlier = last.prefix + last.source
+		if (!han.test(earlier) || earlier.length + ending.length > maxPendingLength) return
+		const sameRecord = last === sent.at(-1)
+		if (sameRecord) {
+			if (sentenceEnd.test(earlier)) return
+		} else if (!weakComma.test(earlier) || (last.item !== item && last.item !== previousItem)) return
+		return { earlier, ending, sameRecord }
+	}
+
 	async function flush(end, direct) {
 		if (signal.aborted) return
 		let change = correction
 		correction = undefined
 		const request = new AbortController()
-		const at = change?.at ?? updated
 		let record
 		let phrase = change?.source ?? pending.slice(0, end)
 		if (!change) {
 			const start = Math.max(0, pending.length - draft.length)
-			const last = sent.at(-1)
-			if (english && last && !sentenceEnd.test(last.source) && questionEnding.test(phrase)) {
-				record = last
-				record.source += phrase
-				record.request = request
-				phrase = record.prefix + record.source
-				if (phrase.length > 1024) return finish("backlog")
-				change = { context: record.context, replace: record.visible ? 1 : 0, keep: [] }
-			} else if (!convert && start < end) {
-				record = { prefix: phrase.slice(0, start), source: phrase.slice(start), context: history, at, request }
-				sent.push(record)
+			const joined = english && joinedEnding(phrase)
+			if (joined) {
+				const { earlier, ending, sameRecord } = joined
+				end = ending.length
+				const { context, at } = last
+				record = sameRecord ? last : {
+					prefix: earlier + ending.slice(0, start), source: "", context, at, item, visible: true, joinedEnding: true,
+				}
+				record.source += sameRecord ? ending : ending.slice(start)
+				phrase = earlier + ending
+				change = { context, replace: 1, keep: [], joining: true }
+			} else if (!convert && (english || start < end)) {
+				record = { prefix: phrase.slice(0, start), source: phrase.slice(start), context: history, at: updated, item }
 			}
+			if (record) record.request = request
+			if (record && record !== sent.at(-1) && start < end) sent.push(record)
 			pending = pending.slice(end)
 			first = updated
+		} else if (english) {
+			const { source, context, at, item } = change
+			record = { prefix: "", source, context, at, item }
 		}
 		try {
 			let text = phrase
@@ -235,11 +274,16 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 					context,
 				}) : ""
 				if (request.signal.aborted || signal.aborted) return
+				if (!text && change?.joining) return
 				if (english) {
-					const translated = text ? exchange(text, at, source) : undefined
-					if (record) record.exchange = translated
-					const kept = change?.keep.map(part => part.exchange) ?? []
-					history = recent([...context, translated, ...kept])
+					record.exchange = text ? exchange(text, record.at, source) : undefined
+					last = record
+					history = recent([...context, record.exchange])
+					for (const kept of change?.keep ?? []) {
+						kept.context = history
+						history = recent([...history, kept.exchange])
+						last = kept
+					}
 				}
 			}
 			if (text || change?.replace) {
@@ -266,6 +310,7 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 	return (event, final) => {
 		if (complete) return
 		if (event.item_id !== item) {
+			previousItem = item
 			item = event.item_id
 			draft = ""
 			sent = []
@@ -282,8 +327,8 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 				pending = tail
 				sent = []
 			} else {
-				const rest = untranslatedSuffix(event.transcript, draft.slice(0, draft.length - queued))
-				if (rest !== null) pending = joinSegment(pending.slice(0, pending.length - queued), rest)
+				const match = matchPhrase(event.transcript, draft.slice(0, draft.length - queued))
+				if (match) pending = joinSegment(pending.slice(0, pending.length - queued), match.tail)
 			}
 			draft = ""
 		} else {
@@ -292,7 +337,7 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr }
 			draft += event.delta
 			if (draft.length > 128_000) return finish("backlog")
 		}
-		if (pending.length + (correction?.source.length ?? 0) > 1024) return finish("backlog")
+		if (pending.length + (correction?.source.length ?? 0) > maxPendingLength) return finish("backlog")
 		complete = final
 		schedule()
 	}

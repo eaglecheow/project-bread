@@ -11,12 +11,12 @@ function stream(t, lang, response, hwmr) {
 	const requests = []
 	const messages = []
 	const controller = new AbortController()
-	t.mock.method(globalThis, "fetch", async (_, { body }) => {
+	t.mock.method(globalThis, "fetch", async (_, { body, signal }) => {
 		const request = JSON.parse(body)
 		requests.push(request)
 		const source = request.messages.at(-1).content
 		calls.push(source)
-		const text = response ? await response : source
+		const text = typeof response === "function" ? await response(source, signal) : response ? await response : source
 		const content = request.response_format ? JSON.stringify({ text }) : text
 		return Response.json({ choices: [{ message: { content } }] })
 	})
@@ -28,7 +28,7 @@ function stream(t, lang, response, hwmr) {
 		calls, messages, requests,
 		delta: (delta, item_id) => receive({ type: "input_audio_transcription.delta", delta, item_id }, false),
 		complete: (transcript, item_id) => receive({ type: "input_audio_transcription.completed", transcript, item_id }, false),
-		stop: transcript => receive({ type: "input_audio_transcription.completed", transcript }, true),
+		stop: (transcript, item_id) => receive({ type: "input_audio_transcription.completed", transcript, item_id }, true),
 		async advance(ms) {
 			t.mock.timers.tick(ms)
 			await setImmediate()
@@ -519,6 +519,172 @@ test("Live waits for a clause after a connector without sending the connector al
 	assert.deepEqual(calls, ["我们先见面，然后去找 Dr. Lim，at 8:30."])
 })
 
+for (const [draft, final] of [
+	["今天我们八点见。", "今天我们八点见了。"],
+	["大家吃了午餐，", "大家吃了午餐，對嗎？"],
+]) {
+	test(`Live replaces the full clause when the final adds ${final.slice(draft.length - 1)}`, async t => {
+		const { delta, stop, advance, messages } = stream(t, "en")
+		delta(draft)
+		await advance(4000)
+		stop(final)
+		await advance(0)
+		assert.deepEqual(messages, [
+			{ type: "caption", text: draft },
+			{ type: "caption", text: final, replace: 1 },
+			"done",
+		])
+	})
+}
+
+const mamakOrder = "等下去嘛嘛档打包两包 nasi lemak，"
+
+test("Live repairs a committed comma clause before displaying a new sentence", async t => {
+	const { complete, stop, advance, messages, requests } = stream(t, "en")
+	complete(mamakOrder, "first")
+	await advance(4200)
+	stop("可以吗？记得带零钱。", "second")
+	await advance(0)
+	await advance(0)
+	assert.deepEqual(messages, [
+		{ type: "caption", text: mamakOrder },
+		{ type: "caption", text: mamakOrder + "可以吗？", replace: 1 },
+		{ type: "caption", text: "记得带零钱。" },
+		"done",
+	])
+	assert.deepEqual(requests[1].messages.slice(1), [{ role: "user", content: mamakOrder + "可以吗？" }])
+})
+
+for (const [draft, final] of [["。", "，"], ["，", "。"]]) {
+	test(`Live uses the final ${final} boundary when the draft had ${draft}`, async t => {
+		const { complete, delta, stop, advance, messages } = stream(t, "en")
+		const clause = "等下去嘛嘛档打包两包 nasi lemak"
+		delta(clause + draft, "first")
+		await advance(2000)
+		complete(clause + final, "first")
+		stop("可以吗？", "second")
+		await advance(0)
+		assert.deepEqual(messages, [
+			{ type: "caption", text: clause + draft },
+			final === "，"
+				? { type: "caption", text: clause + final + "可以吗？", replace: 1 }
+				: { type: "caption", text: "可以吗？" },
+			"done",
+		])
+	})
+}
+
+for (const final of ["對嗎？", "", "可以帮我点饮料吗？"]) {
+	test(`Live reconciles a joined ending with final transcript ${JSON.stringify(final)}`, async t => {
+		const { complete, delta, stop, advance, messages } = stream(t, "en")
+		complete(mamakOrder, "first")
+		await advance(1600)
+		await advance(2600)
+		delta("可以吗？", "second")
+		await advance(100)
+		stop(final, "second")
+		await advance(0)
+		await advance(0)
+		const question = final === "可以帮我点饮料吗？"
+		assert.deepEqual(messages, [
+			{ type: "caption", text: mamakOrder },
+			{ type: "caption", text: mamakOrder + "可以吗？", replace: 1 },
+			{ type: "caption", text: mamakOrder + (question ? "" : final), replace: 1 },
+			...(question ? [{ type: "caption", text: final }] : []),
+			"done",
+		])
+	})
+}
+
+for (const [previous, ending, pause] of [
+	[mamakOrder, "可以帮我点饮料吗？", 4200],
+	[mamakOrder, "可以吗？", 30_000],
+	["等下去嘛嘛档。", "可以吗？", 4200],
+	["等下去嘛嘛档", "可以吗？", 4200],
+]) {
+	test(`Live keeps ${ending} separate after ${previous} and a ${pause} ms wait`, async t => {
+		const { complete, stop, advance, messages } = stream(t, "en")
+		complete(previous, "first")
+		await advance(pause)
+		stop(ending, "second")
+		await advance(0)
+		assert.deepEqual(messages, [
+			{ type: "caption", text: previous },
+			{ type: "caption", text: ending },
+			"done",
+		])
+	})
+}
+
+test("Live cancels an in-flight joined draft before displaying its final ending", async t => {
+	const pending = Promise.withResolvers()
+	let requestSignal
+	const { complete, delta, stop, advance, messages } = stream(t, "en", (source, signal) => {
+		if (source !== mamakOrder + "可以吗？") return source
+		requestSignal = signal
+		return pending.promise
+	})
+	complete(mamakOrder, "first")
+	await advance(1600)
+	await advance(2600)
+	delta("可以吗？", "second")
+	await advance(100)
+	assert.equal(requestSignal.aborted, false)
+	stop("對嗎？", "second")
+	assert.equal(requestSignal.aborted, true)
+	pending.resolve(mamakOrder + "可以吗？")
+	await advance(0)
+	await advance(0)
+	assert.deepEqual(messages, [
+		{ type: "caption", text: mamakOrder },
+		{ type: "caption", text: mamakOrder + "對嗎？", replace: 1 },
+		"done",
+	])
+})
+
+test("Live uses the full source of a long committed clause", async t => {
+	const { complete, stop, advance, messages, calls } = stream(t, "en")
+	const longOrder = "他们先去那里讨论".repeat(32) + mamakOrder
+	complete(longOrder, "first")
+	await advance(4200)
+	stop("可以吗？", "second")
+	await advance(0)
+	assert.deepEqual(calls, [longOrder, longOrder + "可以吗？"])
+	assert.deepEqual(messages.at(-2), { type: "caption", text: longOrder + "可以吗？", replace: 1 })
+})
+
+test("Live leaves a committed caption in place if the joined translation comes back empty", async t => {
+	const { complete, stop, advance, messages } = stream(t, "en", source => source === mamakOrder ? source : "")
+	complete(mamakOrder, "first")
+	await advance(4200)
+	stop("可以吗？", "second")
+	await advance(0)
+	assert.deepEqual(messages, [{ type: "caption", text: mamakOrder }, "done"])
+})
+
+for (const deleted of [false, true]) {
+	test(`Live keeps a late ending separate after a ${deleted ? "deleted" : "hidden"} intervening caption`, async t => {
+		const interim = "我还想顺便到那家新店叫多一包饭，"
+		const { complete, delta, stop, advance, messages } = stream(t, "en", source => !deleted && source === interim ? "" : source)
+		complete(mamakOrder, "first")
+		await advance(1600)
+		delta(interim, "second")
+		await advance(2000)
+		assert.equal(messages.at(-1).text, deleted ? interim : mamakOrder)
+		complete(deleted ? "" : interim, "second")
+		stop("可以吗？", "third")
+		await advance(0)
+		await advance(0)
+		assert.deepEqual(messages, [
+			{ type: "caption", text: mamakOrder },
+			...(deleted ? [{ type: "caption", text: interim }, { type: "caption", text: "", replace: 1 }] : []),
+			{ type: "caption", text: "可以吗？" },
+			"done",
+		])
+	})
+}
+
+
 test("a slow reply or late correction does not renew the age of earlier speech", async t => {
 	const reply = Promise.withResolvers()
 	const { delta, complete, advance, requests } = stream(t, "en", reply.promise)
@@ -559,4 +725,20 @@ test("Live keeps the time, title and name with a mixed Mandarin sentence", async
 	delta(" 带两份 nasi lemak。下一位是")
 	await advance(100)
 	assert.deepEqual(calls, ["请 Dr. Chen 8:30 a.m. 带两份 nasi lemak。"])
+})
+
+test("a joined question after a kept clause sees the corrected earlier time", async t => {
+	const { delta, complete, stop, advance, requests, messages } = stream(t, "en")
+	delta("Meet at eight. ", "one")
+	await advance(2000)
+	delta(mamakOrder, "one")
+	await advance(2000)
+	complete("Meet at nine. " + mamakOrder, "one")
+	await advance(2000)
+	stop("可以吗？", "two")
+	await advance(0)
+	assert.deepEqual(messages.at(-2), { type: "caption", text: mamakOrder + "可以吗？", replace: 1 })
+	assert.deepEqual(requests.at(-1).messages.filter(m => m.role === "user").map(m => m.content), [
+		"Meet at nine.", mamakOrder + "可以吗？",
+	])
 })
