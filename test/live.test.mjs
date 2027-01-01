@@ -411,6 +411,15 @@ test("Live keeps a new question separate after a finished sentence", async t => 
 	])
 })
 
+test("Live separates a new question after a full stop in one delta", async t => {
+	const { delta, advance, calls } = stream(t, "en")
+	delta("先去新山。可以吗？")
+	await advance(100)
+	assert.deepEqual(calls, ["先去新山。"])
+	await advance(2000)
+	assert.deepEqual(calls, ["先去新山。", "可以吗？"])
+})
+
 test("Live rebuilds history after correcting or deleting a caption before a kept line", async t => {
 	const { delta, complete, requests, advance, messages } = stream(t, "en")
 	for (const [item, final] of [["first", "Nine."], ["second", ""]]) {
@@ -432,6 +441,84 @@ test("Live rebuilds history after correcting or deleting a caption before a kept
 	}
 })
 
+for (const [draft, final] of [
+	["明天去新山。", "明天去新山？"],
+	["Tomorrow, at 8:30?", "Tomorrow, at 8:30."],
+]) {
+	test(`Live corrects a question mark in "${draft}" before translating the next sentence`, async t => {
+		const { delta, complete, advance, requests, messages } = stream(t, "en")
+		delta(draft)
+		await advance(800)
+		complete(final + " Good morning.")
+		await advance(2000)
+		await advance(2000)
+		assert.deepEqual(messages, [
+			{ type: "caption", text: draft },
+			{ type: "caption", text: final, replace: 1 },
+			{ type: "caption", text: "Good morning." },
+		])
+		assert.deepEqual(requests.at(-1).messages.slice(1).map(m => m.content), [
+			final, JSON.stringify({ text: final }), "Good morning.",
+		])
+	})
+}
+
+test("Live waits for the question ending on a mixed mamak order", async t => {
+	const { delta, advance, calls } = stream(t, "en")
+	const order = "等下去嘛嘛档打包两包 nasi lemak，"
+	delta(order)
+	await advance(800)
+	delta("可以")
+	await advance(800)
+	assert.deepEqual(calls, [])
+	delta("吗？")
+	await advance(100)
+	assert.deepEqual(calls, [order + "可以吗？"])
+})
+
+for (const ending of ["可以吗？", "嗎"]) {
+	test(`a late ${ending} delta updates the published order without an extra caption`, async t => {
+		const { delta, advance, stop, messages, requests } = stream(t, "en")
+		const order = "等下去嘛嘛档打包两包 nasi lemak，"
+		delta(order)
+		await advance(2000)
+		delta(ending)
+		await advance(2000)
+		stop(order + ending)
+		await advance(0)
+		assert.deepEqual(messages, [
+			{ type: "caption", text: order },
+			{ type: "caption", text: order + ending, replace: 1 },
+			"done",
+		])
+		assert.deepEqual(requests[1].messages.slice(1), [{ role: "user", content: order + ending }])
+	})
+}
+
+test("Stop drains an unfinished connector and ordinary punctuation changes leave captions alone", async t => {
+	const { delta, advance, stop, messages } = stream(t, "en")
+	delta("Good morning!")
+	await advance(100)
+	delta("我们先见面，然后")
+	stop("Good morning. 我们先见面，然后")
+	await advance(0)
+	assert.deepEqual(messages, [
+		{ type: "caption", text: "Good morning!" },
+		{ type: "caption", text: "我们先见面，然后" },
+		"done",
+	])
+})
+
+test("Live waits for a clause after a connector without sending the connector alone", async t => {
+	const { delta, advance, calls } = stream(t, "en")
+	delta("我们先见面，然后")
+	await advance(800)
+	assert.deepEqual(calls, [])
+	delta("去找 Dr. Lim，at 8:30.")
+	await advance(100)
+	assert.deepEqual(calls, ["我们先见面，然后去找 Dr. Lim，at 8:30."])
+})
+
 test("a slow reply or late correction does not renew the age of earlier speech", async t => {
 	const reply = Promise.withResolvers()
 	const { delta, complete, advance, requests } = stream(t, "en", reply.promise)
@@ -451,4 +538,25 @@ test("a slow reply or late correction does not renew the age of earlier speech",
 	delta("What now?", "two")
 	await advance(100)
 	assert.deepEqual(sources(), ["What now?"])
+})
+
+test("Live sends the finished question while a new speaker starts a sentence", async t => {
+	const { delta, advance, calls } = stream(t, "en")
+	const order = "等下去嘛嘛档打包两包 nasi lemak，可以吗？"
+	delta(order + "下一位")
+	await advance(100)
+	assert.deepEqual(calls, [order])
+	delta("是 Mei。")
+	await advance(2000)
+	assert.deepEqual(calls, [order, "下一位是 Mei。"])
+})
+
+test("Live keeps the time, title and name with a mixed Mandarin sentence", async t => {
+	const { delta, advance, calls } = stream(t, "en")
+	delta("请 Dr. Chen 8:30 a.m.")
+	await advance(200)
+	assert.deepEqual(calls, [])
+	delta(" 带两份 nasi lemak。下一位是")
+	await advance(100)
+	assert.deepEqual(calls, ["请 Dr. Chen 8:30 a.m. 带两份 nasi lemak。"])
 })
