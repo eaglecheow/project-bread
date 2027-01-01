@@ -2,11 +2,9 @@ name: Publish Bread to GitHub Pages
 
 on:
   workflow_dispatch:
-    inputs:
-      worker_origin:
-        description: Public Worker origin, such as https://project-bread-api.example.workers.dev
-        type: string
-        required: true
+  push:
+    tags:
+      - 'bread-pages-*'
 
 permissions:
   contents: read
@@ -17,9 +15,28 @@ concurrency:
 
 jobs:
   build:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.repository == 'eaglecheow/project-bread' &&
+       github.ref_type == 'tag' && github.event.created)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event_name == 'push' && 'refs/heads/main' || '' }}
+          persist-credentials: false
+      - name: Verify the Pages release tag
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          if [[ ! "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ || "$GITHUB_REF" != "refs/tags/bread-pages-$GITHUB_SHA" ]]; then
+            echo "::error::Use a bread-pages- tag with the full SHA of the commit it points to."
+            exit 1
+          fi
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+            echo "::error::The Pages release tag must point to the current tip of main."
+            exit 1
+          fi
       - uses: actions/setup-node@v6
         with:
           node-version: 24
@@ -30,9 +47,12 @@ jobs:
       - run: npm run test:browser
       - name: Build the static site
         env:
-          BREAD_API_ORIGIN: ${{ inputs.worker_origin }}
+          BREAD_API_ORIGIN: ${{ github.repository == 'eaglecheow/project-bread' && 'https://project-bread-api.dwktx7x7z4.workers.dev' || vars.BREAD_API_ORIGIN }}
         run: |
-          test -n "$BREAD_API_ORIGIN"
+          if [ -z "$BREAD_API_ORIGIN" ]; then
+            echo "::error::Set the BREAD_API_ORIGIN repository variable to your Worker's bare HTTPS origin."
+            exit 1
+          fi
           npm run build
       - uses: actions/upload-pages-artifact@v3
         with:
