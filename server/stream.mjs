@@ -1,4 +1,4 @@
-import { LANGUAGES } from "./caption.mjs"
+import { LANGUAGES, transcriptionPrompt } from "./caption.mjs"
 import { hwmrContext, liveHints } from "./hwmr.mjs"
 import { liveTranslation } from "./live.mjs"
 import { liveInput } from "./live-input.mjs"
@@ -11,14 +11,14 @@ const modes = {
 	live: {
 		url: baseUrl + "?intent=transcription",
 		languages: Object.keys(LANGUAGES),
-		configure: (_, hints) => ({
+		configure: (lang, hints) => ({
 			type: "transcription",
 			audio: { input: {
 				format: { type: "audio/pcm", rate: 24_000 },
 				transcription: {
 					model: "gpt-live-transcribe",
 					languages: ["en", "zh"],
-					prompt: "A bilingual meeting in English and Mandarin. Preserve language switches, names and numbers." +
+					prompt: transcriptionPrompt(lang, true) +
 						(hints ? " " + hwmrContext : ""),
 					...(hints && { keywords: hints.keywords }),
 				},
