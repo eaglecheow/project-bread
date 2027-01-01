@@ -38,17 +38,18 @@ function check(label, text, expected, unexpected) {
 
 const sample = await readFile(new URL("../test/fixtures/malaysian-mandarin.wav", import.meta.url))
 const audio = sample.buffer.slice(sample.byteOffset, sample.byteOffset + sample.byteLength)
-check("Standard audio", await caption(audio, "en", key), takeaway)
+const { text: standard } = await caption(audio, "en", key)
+check("Standard audio", standard, takeaway)
 
 for (const live of [false, true]) {
 	const mode = live ? "Live" : "Standard"
 	for (const [input, expected, unexpected] of examples) {
-		const text = await translate(input, "en", key, { live, signal: AbortSignal.timeout(15_000) })
+		const { text } = await translate(input, "en", key, { live, signal: AbortSignal.timeout(15_000) })
 		check(mode + " text " + input, text, expected, unexpected)
 	}
 	for (const [topic, input, expected, unexpected] of conversations) {
 		const context = [topic, { phrase: "好的。", text: "Okay." }]
-		const answer = await translate(input, "en", key, { live, context, signal: AbortSignal.timeout(15_000) })
-		check(mode + " after " + topic.phrase + " " + input, answer, expected, unexpected)
+		const { text } = await translate(input, "en", key, { live, context, signal: AbortSignal.timeout(15_000) })
+		check(mode + " after " + topic.phrase + " " + input, text, expected, unexpected)
 	}
 }

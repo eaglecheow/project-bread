@@ -2,6 +2,7 @@ import { startMicrophone } from "./microphone.mjs"
 import { exchange, recent } from "./caption-context.mjs"
 import { glossaryProblem, glossarySourceKey, maxGlossaryPairs, realtimeCorrections } from "./glossary.mjs"
 import { hwmrGlossary } from "./hwmr.mjs"
+import { validSpeech } from "./speech.mjs"
 import { strings } from "./strings.mjs"
 
 const byId = (id) => document.getElementById(id)
@@ -9,6 +10,13 @@ const apiOrigin = document.querySelector("meta[name=api-origin]").content || loc
 const interfaceSelect = byId("interface-language")
 const captionLanguage = byId("caption-language")
 const captionMode = byId("caption-mode")
+const malaysian = byId("malaysian-mandarin")
+const topicWords = byId("topic-words")
+const topicDialog = byId("topic-dialog")
+const topicTerms = byId("topic-terms")
+const reviewDialog = byId("review-dialog")
+const reviewSource = byId("review-source")
+const reviewText = byId("review-text")
 const languages = [...captionLanguage.options]
 const chinese = new Option("中文", "zh")
 chinese.lang = "zh"
@@ -64,6 +72,7 @@ let dictionary = strings.en
 let pendingAuth = null
 let session = null
 let library
+let reviewing = null
 
 function setCopy(node, key) {
 	node.dataset.copy = key
@@ -194,20 +203,23 @@ class ApiError extends Error {
 	}
 }
 
-async function post(path, { signal, token, data, audio, context, keepalive } = {}) {
+async function post(path, { signal, token, data, audio, context, speech, keepalive } = {}) {
 	const headers = {}
 	let body
 	if (token) headers.Authorization = `Bearer ${token}`
 	if (data) {
 		headers["Content-Type"] = "application/json"
 		body = JSON.stringify(data)
-	} else if (context?.length) {
-		body = new FormData()
-		body.set("audio", new Blob([audio], { type: "audio/wav" }), "meeting.wav")
-		for (const { text } of context) body.append("context", text)
 	} else if (audio) {
-		headers["Content-Type"] = "audio/wav"
-		body = audio
+		if (speech) headers["X-Bread-Speech"] = encodeURIComponent(JSON.stringify(speech))
+		if (context?.length) {
+			body = new FormData()
+			body.set("audio", new Blob([audio], { type: "audio/wav" }), "meeting.wav")
+			for (const { text } of context) body.append("context", text)
+		} else {
+			headers["Content-Type"] = "audio/wav"
+			body = audio
+		}
 	}
 	const request = new AbortController()
 	const abort = () => request.abort(signal.reason)
@@ -248,6 +260,7 @@ function openSession(kind, result) {
 		controller: new AbortController(), capture: null, code: null,
 		glossary: result.glossary ?? [],
 	}
+	if (kind === "meeting") current.speech = { profile: "zh-MY", terms: [] }
 	session = current
 	setCopy(byId("admin-error"), "")
 	setCopy(byId("meeting-error"), "")
@@ -268,10 +281,14 @@ function closeSession(view = "join", error = "", focus = true) {
 			current.capture.queue.length = 0
 		}
 	}
+	closeReview()
 	captionLog.replaceChildren()
 	captionScroll.scrollTop = 0
 	captionPlaceholder.hidden = false
 	captionMode.value = "standard"
+	closeTopicWords()
+	malaysian.checked = false
+	renderTopicWords()
 	updateMode()
 	captionLanguage.value = interfaceSelect.value
 	clearGlossary()
@@ -521,10 +538,51 @@ byId("copy-code").addEventListener("click", async () => {
 	}
 })
 
+function renderTopicWords() {
+	topicWords.hidden = !malaysian.checked
+	byId("topic-count").textContent = `(${session?.speech?.terms.length ?? 0})`
+}
+
+malaysian.addEventListener("change", renderTopicWords)
+topicWords.addEventListener("click", () => {
+	topicTerms.value = session.speech.terms.join("\n")
+	topicDialog.showModal()
+})
+
+function clearTopicError() {
+	topicTerms.removeAttribute("aria-invalid")
+	setCopy(byId("topic-error"), "")
+}
+
+function closeTopicWords() {
+	topicDialog.close()
+	topicTerms.value = ""
+	clearTopicError()
+}
+
+topicTerms.addEventListener("input", clearTopicError)
+topicDialog.addEventListener("cancel", closeTopicWords)
+topicTerms.form.addEventListener("submit", event => {
+	event.preventDefault()
+	if (event.submitter?.value === "cancel") return closeTopicWords()
+	const terms = topicTerms.value.split("\n").map(term => term.trim()).filter(Boolean)
+	const speech = { ...session.speech, terms }
+	if (!validSpeech(speech)) {
+		topicTerms.setAttribute("aria-invalid", "true")
+		setCopy(byId("topic-error"), "topicError")
+		topicTerms.focus()
+		return
+	}
+	session.speech = speech
+	renderTopicWords()
+	closeTopicWords()
+})
+
 function updateMode() {
 	const mode = captionMode.value
 	const language = captionLanguage.value
 	const direct = mode === "realtime"
+	byId("speech-settings").hidden = direct
 	if (direct && language.startsWith("zh-")) session.script = language
 	captionLanguage.replaceChildren(...(direct ? directLanguages : languages))
 	captionLanguage.value = language
@@ -537,6 +595,8 @@ captionMode.addEventListener("change", updateMode)
 
 function setMicPhase(phase) {
 	captionMode.disabled = phase !== "stopped"
+	malaysian.disabled = captionMode.disabled
+	topicWords.disabled = captionMode.disabled
 	captionLanguage.disabled = captionMode.disabled && captionMode.value !== "standard"
 	const labels = micLabels[phase]
 	const status = byId("mic-status")
@@ -592,42 +652,168 @@ function changeCaptionSize(step) {
 decreaseCaptionSize.addEventListener("click", () => changeCaptionSize(-1))
 increaseCaptionSize.addEventListener("click", () => changeCaptionSize(1))
 
-function addCaption(text, language) {
+const uncertainUnit = /[\p{Nd}零〇一二两兩三四五六七八九百千万萬亿億]\s*八仙(?![过過]海)/u
+const reviewDetails = new RegExp([
+	/[\p{Nd}零〇一二两兩三四五六七八九十百千万萬亿億]+(?:[.,点點][\p{Nd}零〇一二三四五六七八九]+)?\s*[八巴]?仙(?![过過]海)/u,
+	/(?:RM\s*|\p{Sc})?\p{N}+(?:[.,:/]\p{N}+)*[%％]?/u,
+	/[零〇一二两兩三四五六七八九十百千万萬亿億]+(?:令吉|块|塊|元|毛|分|天|日|号|號|月|年|点|點|时|時|周)/,
+	/[零〇一二两兩三四五六七八九十][十百千万萬亿億][零〇一二两兩三四五六七八九十百千万萬亿億]*/,
+	/[不没沒别別勿]|最[迟遲]|之前|截止|[今明后後]天|(?:星期|礼拜|禮拜|周)[一二三四五六日天]|如果|除非/,
+	/\b(?:no|not|never|cannot|\w+n['’]t|if|unless|by|before|until|deadline|due|tomorrow|today)\b/,
+	/\b(?:tak|tidak|jangan|bukan|belum|jika|kalau|sebelum|esok|lusa)\b/,
+].map(pattern => pattern.source).join("|"), "giu")
+
+function closeReview() {
+	reviewDialog.close()
+	reviewing = null
+	reviewText.value = ""
+	reviewSource.replaceChildren()
+}
+
+function reviewValue({ line }) {
+	return line.dataset.copy ? "" : line.textContent
+}
+
+function updateReviewButton() {
+	const text = reviewText.value.trim()
+	byId("save-review").disabled = !text || text === reviewValue(reviewing)
+}
+
+function showReviewSource(source) {
+	setCopy(byId("review-help"), uncertainUnit.test(source) ? "reviewUnitHelp" : "reviewHelp")
+	reviewSource.replaceChildren()
+	let start = 0
+	for (const match of source.matchAll(reviewDetails)) {
+		const mark = document.createElement("mark")
+		mark.textContent = match[0]
+		reviewSource.append(source.slice(start, match.index), mark)
+		start = match.index + match[0].length
+	}
+	reviewSource.append(source.slice(start))
+}
+
+function openReview(caption) {
+	reviewing = caption
+	showReviewSource(caption.source)
+	reviewText.lang = caption.language
+	reviewText.value = reviewValue(caption)
+	updateReviewButton()
+	reviewDialog.showModal()
+}
+
+reviewDialog.addEventListener("cancel", closeReview)
+reviewText.addEventListener("input", updateReviewButton)
+reviewText.form.addEventListener("submit", event => {
+	event.preventDefault()
+	if (event.submitter?.value !== "save") return closeReview()
+	const caption = reviewing
+	const text = reviewText.value.trim()
+	if (!text || text === reviewValue(caption)) return
+	const follow = followsCaptions()
+	caption.edited = true
+	delete caption.line.dataset.copy
+	caption.line.lang = caption.language
+	caption.line.textContent = text
+	setCopy(caption.button, "reviewEdited")
+	if (follow) captionScroll.scrollTop = captionScroll.scrollHeight
+	closeReview()
+})
+
+function setCaption(caption, { text, source, missing }) {
+	const { line, language, edited } = caption
+	const open = reviewing === caption
+	const updateDraft = open && reviewText.value === reviewValue(caption)
+	if (!edited) {
+		if (missing) {
+			line.removeAttribute("lang")
+			setCopy(line, "captionMissing")
+		} else {
+			delete line.dataset.copy
+			line.lang = language
+			line.textContent = text
+		}
+	}
+	if (source && !caption.button) {
+		const entry = document.createElement("div")
+		entry.className = "reviewable"
+		const button = document.createElement("button")
+		button.type = "button"
+		button.setAttribute("aria-haspopup", "dialog")
+		button.addEventListener("click", () => openReview(caption))
+		line.replaceWith(entry)
+		entry.append(line, button)
+		caption.entry = entry
+		caption.button = button
+	} else if (!source && caption.button && !edited) {
+		if (open) closeReview()
+		caption.entry.replaceWith(line)
+		caption.entry = line
+		caption.button = undefined
+	}
+	caption.source = source || (edited ? caption.source : undefined)
+	if (caption.button && !edited) setCopy(caption.button, uncertainUnit.test(source) ? "reviewUnit" : "review")
+	if (reviewing === caption) {
+		showReviewSource(caption.source)
+		if (updateDraft) reviewText.value = reviewValue(caption)
+		updateReviewButton()
+	}
+}
+
+function insertCaption(result, language, before = null) {
 	const top = captionScroll.scrollTop
 	const follow = followsCaptions()
 	let removedHeight = 0
 	if (captionLog.childElementCount >= maxCaptions) {
 		const oldest = captionLog.firstElementChild
 		removedHeight = oldest.nextElementSibling.offsetTop - oldest.offsetTop
+		if (reviewing?.entry === oldest) closeReview()
+		if (before === oldest) before = oldest.nextElementSibling
 		oldest.remove()
 	}
 	const line = document.createElement("p")
-	line.lang = language
 	line.dir = "auto"
-	line.textContent = text
+	const caption = { line, entry: line, language }
+	setCaption(caption, result)
 	captionPlaceholder.hidden = true
-	captionLog.append(line)
+	captionLog.insertBefore(caption.entry, before)
 	captionScroll.scrollTop = follow ? captionScroll.scrollHeight : top - removedHeight
-	return line
+	return caption
 }
 
-function updateLiveCaptions(lines, { text, replace = 0, keep = 0 }, language) {
+function addCaption(text, language) {
+	return insertCaption({ text }, language).line
+}
+
+function translation(result, speech) {
+	if (typeof result?.text !== "string") throw new ApiError(502)
+	return {
+		text: result.text.trim(), missing: result.missing === true,
+		source: speech && typeof result.source === "string" ? result.source : undefined,
+	}
+}
+
+function updateLiveCaptions(lines, result, { replace = 0, keep = 0 }, language) {
+	while (lines.length && !lines[0].entry.isConnected) lines.shift()
 	const end = lines.length - keep
 	if (end < 0 || (end === 0 && (replace || lines.length === maxCaptions))) return
 	const start = Math.max(0, end - replace)
 	const follow = followsCaptions()
 	const removed = lines.splice(start, end - start)
-	if (text) {
-		let line = removed.shift()
-		if (line) line.textContent = text
-		else {
-			line = addCaption(text, language)
-			if (keep) lines[start].before(line)
+	if (result.text || result.missing) {
+		let caption = removed.find(line => line.edited) ?? removed.find(line => line === reviewing) ?? removed[0]
+		if (caption) {
+			setCaption(caption, result)
+			removed.splice(removed.indexOf(caption), 1)
+		} else {
+			caption = insertCaption(result, language, lines[start]?.entry)
 		}
-		lines.splice(start, 0, line)
-		if (lines.length > maxCaptions) lines.shift()
+		lines.splice(start, 0, caption)
 	}
-	for (const line of removed) line.remove()
+	for (const caption of removed) {
+		if (caption.edited) continue
+		if (reviewing === caption) closeReview()
+		caption.entry.remove()
+	}
 	captionPlaceholder.hidden = !!captionLog.childElementCount
 	if (follow) captionScroll.scrollTop = captionScroll.scrollHeight
 }
@@ -696,13 +882,14 @@ function connectStream(run) {
 		}, { once: true })
 		socket.onclose = socket.onerror = fail
 		socket.onopen = () => {
-			if (isCapturing(run)) socket.send(JSON.stringify({ token: run.session.token, mode: run.mode, lang: run.language }))
+			if (!isCapturing(run)) return
+			socket.send(JSON.stringify({ token: run.session.token, mode: run.mode, lang: run.language, speech: run.speech }))
 		}
 		socket.onmessage = ({ data }) => {
 			if (!isCapturing(run)) return
 			try {
-				const event = JSON.parse(data)
-				const { type, text, error, correction } = event
+				const message = JSON.parse(data)
+				const { type, text, error, correction } = message
 				if (type === "ready" && run.phase === "connecting") {
 					clearTimeout(timer)
 					return resolve()
@@ -716,9 +903,15 @@ function connectStream(run) {
 					return fail()
 				}
 				if (typeof text !== "string") return fail()
-				if (type === "caption" && run.language.startsWith("zh-")) line = appendDelta(line, text, run.language)
-				else if (type === "caption") updateLiveCaptions(liveLines, event, run.language)
-				else if (type === "delta" && correct) drafts = updateCorrections(drafts, correct(text), run.language)
+				if (type === "caption") {
+					const result = translation(message, run.speech)
+					if (run.language.startsWith("zh-") && !result.source && !result.missing && !message.replace && !message.keep) {
+						line = appendDelta(line, text, run.language)
+					} else {
+						updateLiveCaptions(liveLines, result, message, run.language)
+						line = undefined
+					}
+				} else if (type === "delta" && correct) drafts = updateCorrections(drafts, correct(text), run.language)
 				else if (type === "delta") line = appendDelta(line, text, run.language, correction)
 				else fail()
 			} catch {
@@ -735,15 +928,14 @@ async function sendCaptions(run) {
 			const { language } = target
 			const context = run.target === target ? recent(target.history) : []
 			const result = await post(`/api/captions?lang=${encodeURIComponent(language)}`, {
-				token: run.session.token, signal: run.controller.signal, audio, context,
+				token: run.session.token, signal: run.controller.signal, audio, context, speech: run.speech,
 			})
 			if (!isCapturing(run)) return
-			if (typeof result?.text !== "string") throw new ApiError(502)
-			const text = result.text.trim()
-			if (!text) continue
-			addCaption(text, language)
-			if (language === "en" && run.target === target) {
-				target.history = recent([...context, exchange(text, at)])
+			const caption = translation(result, run.speech)
+			if (!caption.text && !caption.missing) continue
+			insertCaption(caption, language)
+			if (caption.text && !caption.missing && language === "en" && run.target === target) {
+				target.history = recent([...context, exchange(caption.text, at)])
 			}
 		}
 	} catch (error) {
@@ -794,6 +986,7 @@ async function beginCapture(current) {
 		session: current, controller: new AbortController(), queue: [],
 		sending: null, handle: null, phase: "starting",
 		mode: captionMode.value, language: captionLanguage.value,
+		speech: captionMode.value !== "realtime" && malaysian.checked ? current.speech : undefined,
 	}
 	current.capture = run
 	if (run.mode === "standard") {
@@ -807,6 +1000,7 @@ async function beginCapture(current) {
 	try {
 		run.handle = await startMicrophone({
 			signal: run.controller.signal,
+			malaysian: Boolean(run.speech),
 			openStream: run.mode === "standard" ? null : () => connectStream(run),
 			onAudio: (audio) => queueAudio(run, audio),
 			onError: (error) => endCapture(run, microphoneError(error)),

@@ -15,7 +15,7 @@ const phrases = {
 }
 
 for (const [language, expected] of Object.entries(phrases)) {
-	const text = await caption(audio, language, key)
+	const { text } = await caption(audio, language, key)
 	console.log(LANGUAGES[language], text)
 	for (const phrase of expected) assert.match(text, phrase)
 }

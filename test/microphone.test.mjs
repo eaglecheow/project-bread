@@ -6,8 +6,9 @@ import { startMicrophone } from "../site/microphone.mjs"
 
 const workletSource = await readFile(new URL("../site/pcm-worklet.mjs", import.meta.url), "utf8")
 const RATE = 16000
+const malaysian = { processorOptions: { malaysian: true } }
 
-function capture(rate = RATE, processorName = "bread-pcm") {
+function capture(rate = RATE, processorName = "bread-pcm", options) {
 	const messages = []
 	let processor
 	runInNewContext(workletSource, {
@@ -16,7 +17,7 @@ function capture(rate = RATE, processorName = "bread-pcm") {
 			port = { postMessage: message => messages.push(message) }
 		},
 		registerProcessor(name, Worklet) {
-			if (processorName === name) processor = new Worklet()
+			if (processorName === name) processor = new Worklet(options)
 		},
 	})
 	let position = 0
@@ -78,10 +79,12 @@ test("streaming sends continuous 200 ms PCM16LE at 24 kHz with silence and a pad
 })
 
 test("a quiet microphone posts no audio, including on flush", () => {
-	const mic = capture()
-	mic.feed(20, index => index % 2 ? 0.003 : -0.003)
-	mic.flush()
-	assert.deepEqual(mic.messages, ["stopped"])
+	for (const options of [undefined, malaysian]) {
+		const mic = capture(RATE, "bread-pcm", options)
+		mic.feed(20, index => index % 2 ? 0.003 : -0.003)
+		mic.flush()
+		assert.deepEqual(mic.messages, ["stopped"])
+	}
 })
 
 test("a short burst is kept with pre-roll and sent after a pause", () => {
@@ -152,6 +155,91 @@ test("Standard cuts at a short pause near six seconds and keeps both sides once"
 	assert.deepEqual(pcm, expected)
 })
 
+test("Malaysian Mandarin cuts at the quietest dip in the last second and flushes the rest once", () => {
+	const signal = index => {
+		const sample = (1 + index % 47) / 8192
+		if (index >= 4.8 * RATE && index < 4.86 * RATE) return 0
+		if (index >= 5.14 * RATE && index < 5.16 * RATE) return 0
+		if (index >= 5.12 * RATE && index < 5.18 * RATE) return 0.007
+		if (index >= 5.66 * RATE && index < 5.72 * RATE) return sample
+		return 0.25 + sample
+	}
+	const standard = capture()
+	const mic = capture(RATE, "bread-pcm", malaysian)
+	for (const input of [standard, mic]) {
+		input.feed(6, signal)
+		assert.equal(input.messages.length, 1)
+		input.flush()
+		input.flush()
+		assert.equal(input.messages.at(-1), "stopped")
+	}
+	assert.equal(standard.messages.length, 2)
+	const full = readWav(standard.messages[0])
+	assert.equal(full.length, 6 * RATE)
+	assert.equal(mic.messages.length, 3)
+	const head = readWav(mic.messages[0])
+	const tail = readWav(mic.messages[1])
+	assert.ok(Math.abs(head.length - 5.69 * RATE) <= 0.01 * RATE)
+	assert.deepEqual(head, full.subarray(0, head.length))
+	assert.deepEqual(tail, full.subarray(head.length))
+})
+
+test("successive Malaysian Mandarin cuts preserve continuous audio and fall back at six seconds", () => {
+	const mic = capture(RATE, "bread-pcm", malaysian)
+	const signal = index => {
+		if (index >= 5 * RATE && index < 5.06 * RATE) return 0.01
+		if (index >= 10.52 * RATE && index < 10.54 * RATE) return 0.014
+		if (index >= 10.5 * RATE && index < 10.56 * RATE) return 0.004
+		if (index >= 16 * RATE && index < 16.06 * RATE) return 0.010001
+		return 0.25 + (index % 137) / 1024
+	}
+	mic.feed(17, signal)
+	mic.flush()
+	const chunks = mic.messages.slice(0, -1).map(readWav)
+	assert.equal(chunks.length, 4)
+	assert.ok(Math.abs(chunks[0].length - 5.03 * RATE) <= 0.01 * RATE)
+	assert.ok(Math.abs(chunks[0].length + chunks[1].length - 10.53 * RATE) <= 0.01 * RATE)
+	assert.equal(chunks[2].length, 6 * RATE)
+	let position = 0
+	for (const chunk of chunks) {
+		for (const sample of chunk) assert.equal(sample, Math.round(signal(position++) * 32767))
+	}
+	assert.equal(position, 17 * RATE)
+})
+
+test("Malaysian Mandarin sends a real pause without waiting for the six-second limit", () => {
+	const mic = capture(RATE, "bread-pcm", malaysian)
+	mic.feed(5.2, () => 0.25)
+	mic.feed(0.06)
+	mic.feed(0.5, () => -0.25)
+	mic.feed(0.1, () => 0.003)
+	assert.equal(mic.messages.length, 0)
+	mic.feed(0.02, () => 0.003)
+	assert.equal(mic.messages.length, 1)
+	const clip = readWav(mic.messages[0])
+	assert.equal(clip.length, 5.88 * RATE)
+	assert.equal(clip.filter(sample => sample === -8192).length, 0.5 * RATE)
+	mic.feed(0.12, () => 0.003)
+	mic.flush()
+	assert.equal(mic.messages[1], "stopped")
+})
+
+test("a pause after a quiet cut keeps the request interval and the last voice's post-roll", () => {
+	const mic = capture(RATE, "bread-pcm", malaysian)
+	mic.feed(5.2, () => 0.25)
+	mic.feed(0.06)
+	mic.feed(0.66, () => -0.25)
+	mic.feed(0.08, () => 0.003)
+	mic.feed(2.48)
+	assert.equal(mic.messages.length, 1)
+	mic.feed(0.02)
+	assert.equal(mic.messages.length, 2)
+	const head = readWav(mic.messages[0])
+	const tail = readWav(mic.messages[1])
+	assert.equal(head.length + tail.length, 6.04 * RATE)
+	assert.equal(tail.filter(sample => sample === -8192).length, 0.66 * RATE)
+})
+
 test("44.1 kHz input flushes a partial frame once and clips both PCM limits", () => {
 	const mic = capture(44100)
 	mic.feed(0.05, () => -1.5)
@@ -220,9 +308,10 @@ function mockBrowser(t, permission) {
 				postMessage: message => { state.sent.push(message) },
 				close: () => { state.portClosed = true },
 			}
-			constructor(_context, _name, options) {
+			constructor(_context, name, options) {
 				state.node = this
-				state.outputs = options.numberOfOutputs
+				state.name = name
+				state.options = options
 			}
 		},
 	}
@@ -240,6 +329,25 @@ function mockBrowser(t, permission) {
 	return state
 }
 
+test("only the Malaysian Mandarin flag reaches Standard after microphone permission", async t => {
+	const permission = Promise.withResolvers()
+	const browser = mockBrowser(t, permission.promise)
+	const controller = new AbortController()
+	const start = startMicrophone({
+		signal: controller.signal,
+		malaysian: true,
+		onAudio: assert.fail,
+		onError: assert.fail,
+	})
+	await new Promise(setImmediate)
+	assert.equal(browser.node, undefined)
+	permission.resolve()
+	await start
+	assert.equal(browser.name, "bread-pcm")
+	assert.deepEqual(browser.options.processorOptions, { malaysian: true })
+	controller.abort()
+})
+
 test("streaming waits for microphone permission and the server before sending audio", async t => {
 	const permission = Promise.withResolvers()
 	const ready = Promise.withResolvers()
@@ -249,6 +357,7 @@ test("streaming waits for microphone permission and the server before sending au
 	const start = startMicrophone({
 		signal: controller.signal,
 		openStream,
+		malaysian: true,
 		onAudio: assert.fail,
 		onError: assert.fail,
 	})
@@ -262,6 +371,8 @@ test("streaming waits for microphone permission and the server before sending au
 	ready.resolve()
 	await start
 	assert.equal(browser.connected, true)
+	assert.equal(browser.name, "bread-pcm-stream")
+	assert.equal("processorOptions" in browser.options, false)
 	controller.abort()
 	assert.equal(browser.track.readyState, "ended")
 })
@@ -275,7 +386,9 @@ test("Stop turns off the track before delivering the final chunk and waits for i
 		onError: assert.fail,
 	})
 	assert.equal(browser.track.readyState, "live")
-	assert.equal(browser.outputs, 0)
+	assert.equal(browser.name, "bread-pcm")
+	assert.equal(browser.options.numberOfOutputs, 0)
+	assert.equal("processorOptions" in browser.options, false)
 	assert.equal(browser.url.href, new URL("../site/pcm-worklet.mjs", import.meta.url).href)
 	const stops = Promise.all([stop(), stop()])
 	assert.equal(browser.track.readyState, "ended")

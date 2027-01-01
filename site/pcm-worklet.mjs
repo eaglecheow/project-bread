@@ -7,6 +7,7 @@ const MIN_INTERVAL = RATE * 2.5
 const MAX_LENGTH = RATE * 6
 const LAST_SECOND = MAX_LENGTH - RATE
 const VOICE_POWER = 0.008 ** 2
+const QUIET_POWER = 0.01 ** 2
 const WAV_TAGS = [[0, "RIFF"], [8, "WAVEfmt "], [36, "data"]]
 
 function encodeWav(samples, length) {
@@ -35,6 +36,19 @@ function encodeWav(samples, length) {
 function pcm16(sample) {
 	const clipped = Math.max(-1, Math.min(1, sample))
 	return Math.round(clipped * (clipped < 0 ? 0x8000 : 0x7fff))
+}
+
+function quietCut(powers) {
+	let end = MAX_LENGTH
+	let lowest = QUIET_POWER * 3 * FRAME
+	for (let frame = 2; frame < powers.length; frame++) {
+		const power = powers[frame - 2] + powers[frame - 1] + powers[frame]
+		if (power <= lowest) {
+			lowest = power
+			end = LAST_SECOND + frame * FRAME
+		}
+	}
+	return end
 }
 
 class PcmInput extends AudioWorkletProcessor {
@@ -82,8 +96,9 @@ class PcmWorklet extends PcmInput {
 	frameLength = 0
 	framePower = 0
 
-	constructor() {
+	constructor({ processorOptions } = {}) {
 		super(RATE)
+		if (processorOptions?.malaysian) this.tailPowers = new Float64Array(RATE / FRAME)
 	}
 
 	flush() {
@@ -101,13 +116,18 @@ class PcmWorklet extends PcmInput {
 
 	finishFrame() {
 		if (this.framePower >= VOICE_POWER * this.frameLength) this.voiceEnd = this.length
+		if (this.tailPowers && this.length > LAST_SECOND && this.frameLength === FRAME) {
+			this.tailPowers[(this.length - LAST_SECOND) / FRAME - 1] = this.framePower
+		}
 		this.frameLength = 0
 		this.framePower = 0
 
-		const shortPause = this.voiceEnd && this.length - this.voiceEnd >= POST_ROLL
-		if (this.length === MAX_LENGTH || (this.length >= LAST_SECOND && shortPause)) {
-			this.emit(this.length)
-			this.length = 0
+		const shortPause = this.length >= LAST_SECOND && this.voiceEnd && this.length - this.voiceEnd >= POST_ROLL
+		if (shortPause || this.length === MAX_LENGTH) {
+			const end = this.tailPowers && !shortPause ? quietCut(this.tailPowers) : this.length
+			this.emit(end)
+			this.samples.copyWithin(0, end, this.length)
+			this.length -= end
 			return
 		}
 		if (this.voiceEnd && this.length - this.voiceEnd >= PAUSE &&
@@ -123,7 +143,7 @@ class PcmWorklet extends PcmInput {
 	emit(length) {
 		const buffer = encodeWav(this.samples, length)
 		this.port.postMessage(buffer, [buffer])
-		this.voiceEnd = 0
+		this.voiceEnd = Math.max(0, this.voiceEnd - length)
 		this.lastChunk = this.position
 	}
 }

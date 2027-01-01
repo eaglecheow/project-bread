@@ -1,0 +1,25 @@
+id	area	spoken	essential	also_check
+01	Reason	做么你酱迟才跟我讲的？	Why are you only telling me now?	酱 means 这样 here. The speaker objects to the delay.
+02	Challenge	酱都可以咩？不是讲好轮流的咩？	Questions whether this is acceptable.	Reminds the other person of an agreement to take turns.
+03	Availability	你明天有得空没有？陪我去巴刹一下啦。	Asks whether the listener has time tomorrow.	Invites them to go along to the market.
+04	Sequence	你走先啦，我收完档才过去。	Go ahead without me.	I will join only after closing up the stall.
+05	Polite refusal	我不是不肯帮你，今天真的走不开。	Denies being unwilling to help.	Cannot get away today.
+06	Correction	不要礼拜三，改去拜五下午两点半，可以吗？	Changes Wednesday to Friday.	Asks for agreement to 2:30 in the afternoon.
+07	Food	我要一杯 kopi O kosong，另外一杯少甜，不是两杯都没糖。	One unsweetened black coffee.	The other drink should be less sweet, not sugar-free.
+08	Takeaway	这包 nasi lemak 是打包的，那碗面我在这边吃。	The coconut rice is to go.	The speaker will eat the noodles here.
+09	Commute	刚才 LDP 那边很 jam，我差一点赶不上巴士。	Traffic congestion near the LDP.	Almost missed the bus. Does not claim they missed it.
+10	Payment	我扫了 DuitNow QR，钱扣了，老板那边还没收到。	Scanned the DuitNow QR and the money was debited.	The merchant has yet to receive the payment.
+11	Work	老板叫我礼拜六做 OT，我还没有答应。	Boss asked for overtime on Saturday.	Speaker has not agreed yet.
+12	Health	医生给我两天 MC，后天才回去做工。	Doctor granted two days of sick leave.	Returns to work the day after tomorrow.
+13	School	补习今天 cancel 了，不用载小妹过去。	Today's tuition class is cancelled.	No need to give the younger girl a ride there.
+14	Family	阿嫲有交代，吃饱才可以吃药。	Grandmother reminded them.	Take medicine only after eating.
+15	Cantonese	佢讲唔使等，叫我哋开会先。	No need to wait.	They were told to start the meeting first.
+16	Hokkien	他说今天 bo eng，明天才得空来修。	Has no time today.	Only free to come and fix it tomorrow.
+17	Price	这个月的水费四十多块，电费就过两百了。	Water bill is forty-something in local money.	Electricity bill is over two hundred. Do not invent exact amounts.
+18	Percentage	服务费六巴仙，另外再收两块停车费。	Service charge is six percent.	Separate two-ringgit parking charge.
+19	Scale	他们筹到两百五十千，一半留给奖学金。	Raised 250,000. No currency was stated.	Half is reserved for scholarships. Avoid inventing a remaining amount.
+20	Foreign currency	那台二手相机卖八百块新币，包邮。	Second-hand camera costs eight hundred Singapore dollars.	Postage included. Do not change currency.
+21	Classifier	帮我把这三块豆腐切成六块，先不要煎。	Three pieces of tofu become six pieces.	Do not fry yet. No money involved.
+22	Ambiguity	买家问几时可以拿货，没讲要退钱。	Buyer asked when they could collect the goods.	Did not ask for a refund.
+23	Directions	不用上 highway，过了油站才转左，不是油站前面。	No need to use the highway.	Left only after the petrol station.
+24	Deadline	如果星期一之前还没收到，就打电话给我，不用再等了。	If it still has not arrived before Monday.	Call me then, do not keep waiting.

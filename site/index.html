@@ -256,6 +256,44 @@
 					</div>
 				</div>
 			</div>
+			<div id="speech-settings">
+				<label>
+					<input type="checkbox" id="malaysian-mandarin" autocomplete="off">
+					<span data-copy="malaysianMandarin">Malaysian Mandarin</span>
+				</label>
+				<button type="button" id="topic-words" aria-haspopup="dialog" hidden>
+					<span data-copy="topicWords">Topic words</span>
+					<span id="topic-count">(0)</span>
+				</button>
+			</div>
+			<dialog id="topic-dialog" aria-labelledby="topic-heading">
+				<form method="dialog" autocomplete="off">
+					<h2 id="topic-heading" data-copy="topicWords">Topic words</h2>
+					<p id="topic-help" data-copy="topicHelp">For Malaysian Mandarin mixed with English or Malay, you can suggest spellings for names or terms.</p>
+					<p id="topic-privacy" data-copy="topicPrivacy">Bread sends these words to OpenAI when you use Malaysian Mandarin. Leave out private notes.</p>
+					<label class="field-label" for="topic-terms" data-copy="topicTerms">Up to 8 entries, one per line (optional)</label>
+					<textarea class="field" id="topic-terms" rows="4" spellcheck="false" autocorrect="off" aria-describedby="topic-help topic-privacy topic-error"></textarea>
+					<p id="topic-error" class="error" role="alert"></p>
+					<div class="dialog-actions">
+						<button type="submit" class="outline" value="cancel" data-copy="cancel">Cancel</button>
+						<button type="submit" class="primary" value="save" data-copy="save">Save</button>
+					</div>
+				</form>
+			</dialog>
+			<dialog id="review-dialog" aria-labelledby="review-heading">
+				<form method="dialog" autocomplete="off">
+					<h2 id="review-heading" tabindex="-1" autofocus data-copy="reviewCaption">Review caption</h2>
+					<p id="review-help" data-copy="reviewHelp">Check amounts, deadlines and words like “not” with the speaker. Edits stay in this tab.</p>
+					<p id="source-label" data-copy="recognizedSpeech">Recognized speech</p>
+					<div id="review-source" dir="auto" lang="zh-MY" role="region" aria-labelledby="source-label" tabindex="0"></div>
+					<label class="field-label" for="review-text" data-copy="editCaption">Edit caption</label>
+					<textarea class="field" id="review-text" dir="auto" rows="3" spellcheck="false" autocorrect="off" aria-describedby="review-help"></textarea>
+					<div class="dialog-actions">
+						<button type="submit" class="outline" value="cancel" data-copy="cancel">Cancel</button>
+						<button type="submit" class="primary" value="save" id="save-review" data-copy="save">Save</button>
+					</div>
+				</form>
+			</dialog>
 			<div class="caption-scroll" id="caption-scroll" tabindex="0" role="region" data-label="captionHistory" aria-label="Caption history">
 				<div class="caption-placeholder" id="caption-placeholder">
 					<svg class="sprig" width="132" height="54" viewBox="0 0 132 54" fill="none" aria-hidden="true"><use href="#wheat-wave"/></svg>

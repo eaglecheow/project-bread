@@ -10,6 +10,7 @@ const start = Date.UTC(2026, 11, 30, 2, 13, 45)
 const password = "local-admin-only"
 const key = "fake-provider-key"
 const audio = wav()
+const speechHeader = speech => ({ "X-Bread-Speech": encodeURIComponent(JSON.stringify(speech)) })
 
 async function withContext(context, clip = audio) {
 	const form = new FormData()
@@ -196,6 +197,38 @@ test("Standard rejects malformed context or oversized audio before contacting pr
 	assert.equal(requests.length, 0)
 })
 
+test("English Standard accepts prior captions and Malaysian topic spellings in the same request", async t => {
+	const source = "刚才的交通怎么样？"
+	const text = "How was the fellowship just now?"
+	const terms = ["PJ Sentral"]
+	const context = ["The church groups met at PJ Sentral.", "Okay."]
+	let prompt, translation
+	const { post, member, requests } = service(t, {}, async request => {
+		if (request.url.endsWith("/audio/transcriptions")) {
+			prompt = (await request.formData()).get("prompt")
+			return Response.json({ text: source })
+		}
+		translation = await request.json()
+		return Response.json({ choices: [{ finish_reason: "stop", message: { content: text } }] })
+	})
+	const { token } = await member()
+	const payload = await withContext(context)
+	const headers = { ...payload.headers, ...speechHeader({ profile: "zh-MY", terms }) }
+	assert.deepEqual(await post("captions?lang=en", { token, body: payload.body, headers }), { text, source })
+	assert.equal(requests.length, 2)
+	assert.ok(prompt.includes(JSON.stringify(terms)))
+	assert.ok(!prompt.includes(context[0]))
+	assert.equal(translation.store, false)
+	const [system, ...messages] = translation.messages
+	assert.match(system.content, /last substantive topic/)
+	assert.match(system.content, /transcript field/)
+	assert.ok(!system.content.includes(terms[0]))
+	assert.deepEqual(messages, [
+		...context.map(content => ({ role: "assistant", content })),
+		{ role: "user", content: JSON.stringify({ transcript: source, terms }) },
+	])
+})
+
 test("invalid glossaries never issue a code", async t => {
 	const { post, login } = service(t)
 	const { token } = await login()
@@ -268,6 +301,7 @@ test("the Pages origin can preflight requests and no other origin can join", asy
 	assert.match(allowed.get("Access-Control-Allow-Methods"), /POST/i)
 	assert.match(allowed.get("Access-Control-Allow-Headers"), /Authorization/i)
 	assert.match(allowed.get("Access-Control-Allow-Headers"), /Content-Type/i)
+	assert.match(allowed.get("Access-Control-Allow-Headers"), /X-Bread-Speech/i)
 	for (const fake of ["null", origin + ".example.com", "https://example.com"]) {
 		await post("join", { headers: { Origin: fake }, body: { code: "ABC123" }, status: 403 })
 	}
@@ -304,6 +338,85 @@ test("unsupported languages, malformed and oversized clips never reach OpenAI", 
 	await post("captions?lang=en", { token, body: stream, status: 413 })
 	assert.deepEqual(await post("captions?lang=zh-Hant", { token, body: wav(1600, 0) }), { text: "" })
 	assert.equal(requests.length, 0)
+})
+
+test("Standard rejects malformed speech before spending a listener's allowance", async t => {
+	const { post, member, requests } = service(t, { DAILY_CAPTION_LIMIT: 1 })
+	const { token } = await member()
+	const profile = "zh-MY"
+	const headers = speechHeader({ profile, terms: [] })
+	const send = options => post("captions?lang=en", { token, body: audio, status: 400, ...options })
+	const oversized = headers["X-Bread-Speech"] + "%20".repeat(1024)
+	for (const value of ["", "%", "%C0%80", "%7B", '{"profile":"zh-MY","terms":[]}', oversized]) {
+		assert.deepEqual(await send({ headers: { "X-Bread-Speech": value } }), { error: "invalid_request" })
+	}
+	const invalidTerms = [
+		null, 1, [], {}, "", " term", "term ", "two\nlines", "A\tB", "A\u200bB", "A\u00a0B", "A🚋",
+		"-.", "\u0301", "</terms>", "𠀀".repeat(16) + "A",
+	]
+	for (const speech of [
+		null, [], "zh-MY", { profile }, { profile: "zh", terms: [] }, { profile, terms: [], source: "forged" },
+		{ profile, terms: "A" }, { profile, terms: Array(9).fill("A") },
+		...invalidTerms.map(term => ({ profile, terms: [term] })),
+	]) {
+		assert.deepEqual(await send({ headers: speechHeader(speech) }), { error: "invalid_request" })
+	}
+	await post("captions?lang=en&speech=zh-MY", { token, body: audio, status: 400 })
+	await send({ headers, token: "a".repeat(36), status: 401 })
+	assert.equal(requests.length, 0)
+	assert.deepEqual(await send({ headers, status: 200 }), { text: "Good morning.", source: "早安。" })
+})
+
+test("Standard sends only this listener's topic words to both stages for this clip", async t => {
+	const forms = []
+	const messages = []
+	const { post, login, join, requests } = service(t, {}, async request => {
+		if (request.url.endsWith("/audio/transcriptions")) {
+			forms.push(await request.formData())
+			return Response.json({ text: "什么时候到？" })
+		}
+		messages.push((await request.json()).messages)
+		return Response.json({ choices: [{ message: { content: "When will you arrive?" } }] })
+	})
+	const glossary = [{ lang: "en", from: "host entry", to: "Host only" }]
+	const { code } = await post("admin/codes", { token: (await login()).token, body: { glossary } })
+	const first = await join(code)
+	const second = await join(code)
+	const terms = ["巴生", "KTM Komuter", "No. 3/4", "A+B & C_D", "O'Neil", "D’Angelo", "Café Cafe\u0301", "𠀀".repeat(16)]
+	const headers = speechHeader({ profile: "zh-MY", terms })
+	const text = "When will you arrive?"
+	const source = "什么时候到？"
+	assert.deepEqual(await post("captions?lang=en", { token: first.token, body: audio, headers }), { text, source })
+	assert.match(forms[0].get("prompt"), /Malaysian Mandarin/)
+	assert.ok(forms[0].get("prompt").includes(JSON.stringify(terms)))
+	assert.deepEqual(await forms[0].get("file").arrayBuffer(), audio)
+	assert.match(messages[0][0].content, /Malaysian Mandarin/)
+	assert.deepEqual(JSON.parse(messages[0][1].content), { transcript: source, terms })
+	for (const { token } of [second, first]) {
+		assert.deepEqual(await post("captions?lang=en", { token, body: audio }), { text })
+		assert.doesNotMatch(forms.at(-1).get("prompt"), /Manglish|KTM Komuter/)
+		assert.doesNotMatch(messages.at(-1)[0].content, /Manglish|KTM Komuter/)
+		assert.equal(messages.at(-1)[1].content, source)
+	}
+	for (const form of forms) assert.doesNotMatch(form.get("prompt"), /Host only/)
+	assert.doesNotMatch(JSON.stringify(messages), /Host only/)
+	for (const request of requests) assert.equal(request.headers.has("X-Bread-Speech"), false)
+})
+
+test("Standard distinguishes a missing caption from silence and keeps translating", async t => {
+	const outputs = ["分析：不要。", "Analysis: No.", "No.", ""]
+	const { post, member, requests } = service(t, {}, request => {
+		if (request.url.endsWith("/audio/transcriptions")) return Response.json({ text: "不要。" })
+		return Response.json({ choices: [{ message: { content: outputs.shift() } }] })
+	})
+	const { token } = await member()
+	const headers = speechHeader({ profile: "zh-MY", terms: [] })
+	const send = body => post("captions?lang=en", { token, body, headers })
+	assert.deepEqual(await send(wav(1600, 0)), { text: "" })
+	assert.equal(requests.length, 0)
+	assert.deepEqual(await send(audio), { text: "", missing: true, source: "不要。" })
+	assert.deepEqual(await send(audio), { text: "No.", source: "不要。" })
+	assert.deepEqual(await send(audio), { text: "" })
 })
 
 test("throttled sign-ins cannot consume another network's allowance and limits reset", async t => {
