@@ -1,18 +1,24 @@
 # Project Bread
 
-## Use pstack on request
+## Use Open Pstack on request
 
-When a prompt asks for `poteto-mode`, `/poteto-mode`, `$poteto-mode`, or
-`pstack:poteto-mode`, read and follow [the project skill](.agents/skills/poteto-mode/SKILL.md).
-Use this repository's copy throughout the task, including when a personal
-skill has the same name. Resolve other `pstack:<name>` requests to
-`.agents/skills/<name>/SKILL.md` relative to this repository.
+For `poteto-mode`, `/poteto-mode`, `$poteto-mode` or `pstack:poteto-mode`, invoke
+`$pstack:poteto-mode` from the [pinned upstream plugin](.agents/plugins/marketplace.json).
+Resolve other `pstack:<name>` requests the same way. Use Open Pstack 1.23.0
+at `7e15f0fd2abed79d0161813eafdce5b42f08a8b9` only. Check the source path before
+using a same-named skill. Ignore personal copies and unrelated pstack ports.
 
-This is [Open Pstack 1.23.0](https://github.com/ericlitman/open-pstack/tree/7e15f0fd2abed79d0161813eafdce5b42f08a8b9).
-Its skills, worker briefs, and [licenses](.agents/NOTICE.md) live in `.agents/`.
-Use native Codex subagents with the project roles below. They need no
-application credentials. If a workflow requires a different provider
-for judging, report that the judge is unavailable.
+In Cloud the setup script links `.agents/skills` and `.agents/agents` to the
+external plugin. If the host cannot register plugins, read the requested
+`.agents/skills/<name>/SKILL.md` through that link and report the manual fallback.
+If missing, follow [setup](docs/open-pstack.md). Report an unavailable dependency
+if setup fails. Do not substitute another implementation.
+
+Use only native Codex subagents with the exact project roles below.
+Read the plugin's provider-dispatch reference before delegation. Do not
+rewrite the project sheet, change efforts or run external providers.
+If a requested model is unavailable, report that lane as unavailable.
+No different-vendor judge is available. Do not claim an independent vendor verdict.
 
 Keep this block identical to [the project model sheet](.agents/pstack-models.md).
 

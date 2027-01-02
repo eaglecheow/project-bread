@@ -6,3 +6,7 @@ node_modules/
 .env.*
 dist/
 test-results/
+
+# Generated links to the project-scoped Open Pstack dependency.
+/.agents/skills
+/.agents/agents

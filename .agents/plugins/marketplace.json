@@ -1,0 +1,19 @@
+{
+  "name": "project-bread",
+  "plugins": [
+    {
+      "name": "pstack",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/ericlitman/open-pstack.git",
+        "path": "./plugins/pstack",
+        "sha": "7e15f0fd2abed79d0161813eafdce5b42f08a8b9"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}
