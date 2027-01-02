@@ -193,6 +193,130 @@ test("a lost final revision cannot close the new socket or withhold its captions
 	assert.deepEqual(finished, [])
 })
 
+test("Live retries after provider interruption while receiving the old caption in order", t => {
+	const { sockets, stream, transcripts, status, tick, finished } = listener(t)
+	const [first] = sockets
+	first.ready()
+	stream.send(1)
+	first.receive({ type: "interrupted" })
+	assert.equal(stream.listening, false)
+	assert.equal(first.readyState, 1)
+	assert.equal(status.at(-1), "streamReconnecting")
+	stream.send(2)
+	tick(399)
+	assert.equal(sockets.length, 1)
+	tick(1)
+	const second = sockets[1]
+	second.ready()
+	assert.deepEqual(first.sent.slice(1).map(item => item.data), [1])
+	assert.deepEqual(second.sent.slice(1).map(item => item.data), [2])
+	assert.equal(status.at(-1), "streamGap")
+	const firstCaption = { type: "caption", text: "Old caption" }
+	const secondCaption = { type: "caption", text: "New caption" }
+	second.receive(secondCaption)
+	assert.deepEqual(transcripts, [[], []])
+	first.receive(firstCaption)
+	first.receive({ type: "done" })
+	assert.deepEqual(transcripts, [[firstCaption], [secondCaption]])
+	assert.deepEqual(sockets.map(socket => socket.readyState), [3, 1])
+	assert.deepEqual(finished, [])
+})
+
+test("an already draining socket takes priority over an interrupted replacement", t => {
+	const { sockets, stream, transcripts, tick, finished } = listener(t)
+	const [first] = sockets
+	first.ready()
+	stream.send(1)
+	first.receive({ type: "handoff" })
+	const second = sockets[1]
+	second.ready()
+	stream.send(2)
+	second.receive({ type: "interrupted" })
+	assert.deepEqual(sockets.map(socket => socket.readyState), [1, 3])
+	tick(400)
+	const third = sockets[2]
+	third.ready()
+	const old = { type: "caption", text: "Old final" }
+	const next = { type: "caption", text: "Replacement" }
+	third.receive(next)
+	first.receive(old)
+	first.receive({ type: "done" })
+	assert.deepEqual(transcripts, [[old], [], [next]])
+	assert.deepEqual(finished, [])
+})
+
+test("exhausted retries still allow the last interrupted caption to arrive", t => {
+	const { sockets, stream, transcripts, tick, finished } = listener(t)
+	for (const delay of [400, 800, 1600, 3200]) {
+		sockets.at(-1).ready()
+		sockets.at(-1).onclose({ code: 1006 })
+		tick(delay)
+	}
+	const last = sockets.at(-1)
+	last.ready()
+	stream.send(1)
+	last.receive({ type: "interrupted" })
+	assert.equal(last.readyState, 1)
+	const caption = { type: "caption", text: "Last caption" }
+	last.receive(caption)
+	last.receive({ type: "done" })
+	tick(10_000)
+	assert.equal(sockets.length, 5)
+	assert.deepEqual(transcripts.at(-1), [caption])
+	assert.deepEqual(finished, ["unavailable"])
+})
+
+for (const replacement of [false, true]) {
+	test("Stop keeps the interrupted caption " + (replacement ? "with" : "without") + " a replacement", t => {
+		const { sockets, run, stream, transcripts, tick, finished } = listener(t)
+		const [first] = sockets
+		first.ready()
+		stream.send(1)
+		first.receive({ type: "interrupted" })
+		stream.send(2)
+		const caption = { type: "caption", text: "Replacement caption" }
+		if (replacement) {
+			tick(400)
+			sockets[1].ready()
+			sockets[1].receive(caption)
+		}
+		run.phase = "finishing"
+		stream.stop()
+		assert.equal(first.readyState, 1)
+		assert.deepEqual(first.sent.slice(1).map(item => item.data), [1])
+		if (replacement) {
+			assert.deepEqual(transcripts, [[], []])
+			assert.equal(sockets[1].sent.at(-1).data, "stop")
+			sockets[1].receive({ type: "done" })
+		}
+		const old = { type: "caption", text: "Interrupted caption" }
+		first.receive(old)
+		first.receive({ type: "done" })
+		assert.deepEqual(transcripts, replacement ? [[old], [caption]] : [[old]])
+		tick(20_000)
+		assert.equal(sockets.length, replacement ? 2 : 1)
+		assert.deepEqual(finished, [replacement ? undefined : "unavailable"])
+	})
+}
+
+test("a provider interruption crossing Stop keeps the caption without starting a retry", t => {
+	const { sockets, run, stream, transcripts, tick, finished } = listener(t)
+	const [first] = sockets
+	first.ready()
+	stream.send(1)
+	run.phase = "finishing"
+	stream.stop()
+	assert.deepEqual(first.sent.slice(1).map(item => item.data), [1, "stop"])
+	first.receive({ type: "interrupted" })
+	const last = { type: "caption", text: "Last caption" }
+	first.receive(last)
+	first.receive({ type: "done" })
+	tick(20_000)
+	assert.deepEqual(transcripts, [[last]])
+	assert.equal(sockets.length, 1)
+	assert.deepEqual(finished, ["unavailable"])
+})
+
 test("a failed replacement leaves the previous final revision ahead of both new sockets", t => {
 	const { sockets, stream, transcripts, tick, finished } = listener(t)
 	const [first] = sockets

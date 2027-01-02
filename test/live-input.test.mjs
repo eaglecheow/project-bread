@@ -100,6 +100,99 @@ function types(provider) {
 	return audio(provider).map(event => event.type)
 }
 
+async function translating(t, { handoff = true, oldCommit = false } = {}) {
+	const stream = await open(t, "en", handoff || undefined)
+	const response = Promise.withResolvers()
+	let signal
+	fetch.mock.mockImplementationOnce(async (_url, options) => {
+		signal = options.signal
+		return response.promise
+	})
+	stream.send(25, 260)
+	stream.ack()
+	for (let n = 0; oldCommit && n < 4; n++) {
+		await stream.flush(2750)
+		stream.send(1, 260)
+	}
+	stream.delta("We can start now.")
+	await stream.flush(200)
+	assert.ok(signal, "the translation request has already started")
+	return {
+		...stream, signal,
+		reply(content = JSON.stringify({ text: "We can start now." })) {
+			response.resolve({ ok: true, json: async () => ({ choices: [{ message: { content } }] }) })
+		},
+	}
+}
+
+test("Live saves an in-flight translation when its speech provider closes", async t => {
+	const { client, provider, signal, send, delta, reply, flush, translations } = await translating(t, { oldCommit: true })
+	delta("The next sentence is unfinished.")
+	const sentBeforeClose = types(provider)
+	provider.close()
+	assert.deepEqual(client.messages, [{ type: "ready" }, { type: "interrupted" }])
+	assert.equal(signal.aborted, false)
+	send(8, 260)
+	delta(null)
+	assert.deepEqual(types(provider), sentBeforeClose)
+	await flush(1000)
+	assert.equal(signal.aborted, false)
+	reply()
+	await flush()
+	assert.deepEqual(client.messages.slice(2), [
+		{ type: "caption", text: "We can start now." }, { type: "done" },
+	])
+	assert.deepEqual(translations, [])
+	assert.equal(client.readyState, WebSocket.CLOSED)
+})
+
+for (const cause of ["timeout", "disconnect", "malformed"]) {
+	test("Live ends the interrupted translation on " + cause, async t => {
+		const { client, provider, signal, reply, flush, translations } = await translating(t)
+		provider.close()
+		assert.equal(signal.aborted, false)
+		if (cause === "timeout") await flush(2000)
+		if (cause === "disconnect") client.close()
+		if (cause !== "malformed") assert.equal(signal.aborted, true)
+		reply(cause === "malformed" ? "malformed JSON" : undefined)
+		await flush()
+		assert.deepEqual(client.messages, [
+			{ type: "ready" }, { type: "interrupted" },
+			...(cause === "disconnect" ? [] : [{ type: "error", error: "unavailable" }]),
+		])
+		assert.deepEqual(translations, [])
+		assert.equal(client.readyState, WebSocket.CLOSED)
+	})
+}
+
+test("a Stop crossing the interruption leaves only the existing translation in flight", async t => {
+	const { client, provider, signal, stop, reply, flush, translations } = await translating(t)
+	provider.close()
+	stop()
+	assert.equal(signal.aborted, false)
+	reply()
+	await flush()
+	assert.deepEqual(client.messages.slice(1), [
+		{ type: "interrupted" }, { type: "caption", text: "We can start now." }, { type: "done" },
+	])
+	assert.deepEqual(translations, [])
+})
+
+test("Live still reports the provider loss immediately when a translation cannot be saved", async t => {
+	const { client, provider } = await open(t, "en", true)
+	provider.close()
+	assert.deepEqual(client.messages, [{ type: "ready" }, { type: "error", error: "unavailable" }])
+})
+
+test("older Live clients still close on provider loss during translation", async t => {
+	const { client, provider, signal, reply, flush } = await translating(t, { handoff: false })
+	provider.close()
+	assert.equal(signal.aborted, true)
+	reply()
+	await flush()
+	assert.deepEqual(client.messages, [{ type: "ready" }, { type: "error", error: "unavailable" }])
+})
+
 for (const [status, error] of [[401, "provider_error"], [429, "rate_limited"], [503, "unavailable"]]) {
 	test("Live classifies a translation HTTP " + status + " without exposing details", async t => {
 		const { client, send, delta, flush } = await open(t, "en", true)

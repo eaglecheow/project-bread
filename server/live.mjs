@@ -247,7 +247,8 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr, 
 	let history = []
 	let rawTail = ""
 	let shownTail = []
-	let translating = false
+	let translation
+	let interrupted = false
 	let timer
 	let held
 	let clauseDelay = 0
@@ -261,6 +262,7 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr, 
 	signal.addEventListener("abort", () => clearTimeout(timer))
 
 	function beforeRequest() {
+		if (interrupted) throw new Error()
 		externalRequests++
 		if (externalRequests >= externalRequestLimit) throw new Error()
 		if (!complete && externalRequests === externalRequestLimit - drainReserve) send({ type: "handoff" })
@@ -296,7 +298,7 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr, 
 
 	function schedule() {
 		clearTimeout(timer)
-		if (translating || signal.aborted) return
+		if (translation || signal.aborted) return
 		if (correction) {
 			timer = setTimeout(flush, complete ? 0 : Math.max(0, next - Date.now()))
 			return
@@ -400,13 +402,12 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr, 
 			if (!direct) {
 				rawTail = ""
 				shownTail = []
-				translating = true
 				next = Date.now() + 2000
-				const timeout = AbortSignal.any([signal, request.signal, AbortSignal.timeout(12_000)])
+				translation = AbortSignal.any([signal, request.signal, AbortSignal.timeout(12_000)])
 				const source = phrase.trim()
 				const context = recent(change?.context ?? history)
 				result = /[\p{L}\p{N}]/u.test(source) ? await translate(source, lang, key, {
-					signal: timeout, live: true, terms: hints?.forPhrase(chinese["zh-Hans"](source)),
+					signal: translation, live: true, terms: hints?.forPhrase(chinese["zh-Hans"](source)),
 					context, speech, beforeRequest: handoff ? beforeRequest : undefined,
 				}) : { text: "" }
 				text = result.text
@@ -439,12 +440,13 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr, 
 			if (!request.signal.aborted && !signal.aborted) finish(providerFailure(error?.status))
 		} finally {
 			if (record) record.request = undefined
-			translating = false
-			if (correction || pending || complete) schedule()
+			translation = undefined
+			if (interrupted) finish()
+			else if (correction || pending || complete) schedule()
 		}
 	}
 
-	return (event, final) => {
+	function deliver(event, final) {
 		if (complete) return
 		if (event.item_id !== item) {
 			previousItem = item
@@ -478,4 +480,14 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr, 
 		complete = final
 		schedule()
 	}
+
+	deliver.interrupt = () => {
+		if (!handoff || !translation || translation.aborted) return false
+		interrupted = true
+		clearTimeout(timer)
+		pending = draft = ""
+		correction = undefined
+		return true
+	}
+	return deliver
 }

@@ -725,13 +725,20 @@ test("Live keeps one microphone and edited lines across a handoff and a transien
 	assert.deepEqual(await tracks(page), ["ended"])
 })
 
-test("Live reopens the Worker stream after the provider disconnects", async t => {
+test("Live keeps a pending translation while it reopens a disconnected provider", { timeout: 30_000 }, async t => {
 	const prompts = []
+	const reply = Promise.withResolvers()
+	t.after(() => reply.resolve())
 	let disconnect
 	const url = await serve(t, async request => {
 		if (request.method === "POST") {
 			const { messages } = await request.json()
-			const text = messages.at(-1).content === "明天见。" ? "See you tomorrow." : "At nine."
+			const first = messages.at(-1).content === "明天见。"
+			if (first) {
+				disconnect()
+				await reply.promise
+			}
+			const text = first ? "See you tomorrow." : "At nine."
 			return Response.json({ choices: [{ message: { content: JSON.stringify({ text }) } }] })
 		}
 		const [client, socket] = Object.values(new WebSocketPair())
@@ -744,6 +751,7 @@ test("Live reopens the Worker stream after the provider disconnects", async t =>
 			const event = JSON.parse(data)
 			if (event.type === "session.update") {
 				prompts.push(event.session.audio.input.transcription)
+				if (prompts.length === 2) reply.resolve()
 				send({ type: "session.updated" })
 			} else if (event.type === "input_audio_buffer.commit") {
 				send({ type: prefix + "completed", item_id: "1", transcript })
@@ -760,8 +768,6 @@ test("Live reopens the Worker stream after the provider disconnects", async t =>
 	await page.getByLabel("Caption mode").selectOption("live")
 	await page.getByRole("checkbox", { name: "Malaysian Mandarin" }).check()
 	await button(page, "Start microphone").click()
-	await page.getByText("See you tomorrow.", { exact: true }).waitFor()
-	disconnect()
 	await page.getByText("At nine.", { exact: true }).waitFor()
 	await page.getByText(/Some speech may be missing/).waitFor()
 	assert.deepEqual(await tracks(page), ["live"])

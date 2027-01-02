@@ -78,9 +78,11 @@ export function openStream(url, run, { active, receiver, status, finish }) {
 		if (transport === current && previous?.phase === "listening") return retire(transport)
 		finalError ??= error
 		if (transport === previous) {
+			const interrupted = transport.phase === "interrupted"
 			completeHandoff()
 			if (current?.phase === "closed") finish(finalError)
 			else if (run.phase === "finishing" && (!current || current.phase === "opening")) finish("unavailable")
+			else if (interrupted && !current && retry === undefined) finish("unavailable")
 			return
 		}
 		if (!previous) return finish(finalError)
@@ -93,18 +95,33 @@ export function openStream(url, run, { active, receiver, status, finish }) {
 		if (transport.audioEnd) gap = true
 		if (transport === previous) completeHandoff()
 		else retire(transport)
+		retryStream()
+	}
+
+	function retryStream() {
 		const listening = listeningTransport()?.socket.readyState === WebSocket.OPEN
 		if (!listening) status("streamReconnecting")
 		else if (gap) status("streamGap")
 		if (current || retry !== undefined) return
 		if (failures === retryDelays.length) {
-			if (!listening) finish("unavailable")
+			if (!listening && previous?.phase !== "interrupted") finish("unavailable")
 			return
 		}
 		retry = setTimeout(() => {
 			retry = undefined
 			connect()
 		}, retryDelays[failures++])
+	}
+
+	function interrupt(transport) {
+		if (previous && transport === current) return recover(transport)
+		clearTimeout(transport.timer)
+		transport.phase = "interrupted"
+		transport.timer = setTimeout(transport.lost, 2200)
+		if (transport === current) current = undefined
+		previous = transport
+		if (transport.audioEnd) gap = true
+		if (run.phase !== "finishing") retryStream()
 	}
 
 	function drain(transport) {
@@ -190,7 +207,10 @@ export function openStream(url, run, { active, receiver, status, finish }) {
 					previous = transport
 					return connect()
 				}
-				if (type === "done" && transport.phase === "draining") {
+				if (type === "interrupted" && live && ["listening", "draining"].includes(transport.phase)) {
+					return interrupt(transport)
+				}
+				if (type === "done" && ["draining", "interrupted"].includes(transport.phase)) {
 					return settle(transport)
 				}
 				if (transport.phase === "opening" || typeof message.text !== "string") return finish("invalid_request")
