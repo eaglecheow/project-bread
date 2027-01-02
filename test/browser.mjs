@@ -1573,6 +1573,18 @@ test("Live withdraws a correction with its evidence, respects draft and saved ed
 	assert.equal(await lines.first().textContent(), "My wording.")
 	assert.equal(await lines.nth(-2).textContent(), "The traffic?")
 	assert.equal(await button(page, "Updated · Undo").count(), 0)
+	const shared = "宽".repeat(158) + "交通"
+	const ambiguous = { ...revision, source: shared }
+	send({ source: shared, text: "First traffic." })
+	send({ source: "另一句" + shared, text: "Second traffic." })
+	send({ keep: 1, source: "小组里的分享。", text: "Closing evidence.", revision: ambiguous })
+	await page.getByText("Closing evidence.", { exact: true }).waitFor()
+	assert.deepEqual((await lines.allTextContents()).slice(-3), ["First traffic.", "Closing evidence.", "Second traffic."])
+	const unique = "长".repeat(156)
+	send({ source: `另一句\t${unique}\n交通`, text: "Third traffic." })
+	send({ source: "指的是读经。", text: "Reading evidence.", revision: { ...revision, source: `${unique} 交通` } })
+	await page.getByText("Reading evidence.", { exact: true }).waitFor()
+	assert.equal(await lines.nth(-2).textContent(), "Third fellowship.")
 	await button(page, "Stop microphone").click()
 	await button(page, "Start microphone").waitFor()
 	await page.getByLabel("Use meeting transcript").uncheck()
