@@ -1331,3 +1331,256 @@ test("hosts add selections to the draft without replacing their own entries or e
 	await button(page, "Generate code").click()
 	await page.getByText("4 glossary pairs saved").waitFor()
 })
+
+test("meeting transcript follows English speech across stops, Live revisions and handoff, then clears", { timeout: 45_000 }, async t => {
+	const topic = "聚会后，弟兄姊妹分成小组。"
+	const sources = [topic, "嗯。", "我们继续。", "刚才的交通怎么样？", "新的内容。"]
+	const calls = []
+	const url = await serve(t, async request => {
+		if (request.url.endsWith("/audio/transcriptions")) {
+			await request.arrayBuffer()
+			return Response.json({ text: sources.shift() })
+		}
+		calls.push((await request.json()).messages)
+		return Response.json({ choices: [{ message: { content: "Wrong caption " + calls.length } }] })
+	})
+	const page = await open(await launchBrowser(t), url, 390)
+	const code = await createMeeting(page)
+	await joinMeeting(page, code)
+	await page.evaluate(data => {
+		window.AudioWorkletNode = class extends GainNode {
+			constructor(context) {
+				super(context)
+				window.speak = () => this.port.onmessage({ data: new Uint8Array(data).buffer })
+			}
+			port = { postMessage: () => this.port.onmessage({ data: "stopped" }), close() {} }
+		}
+	}, [...new Uint8Array(wav())])
+	const option = page.getByRole("checkbox", { name: "Use meeting transcript" })
+	const view = button(page, "View transcript")
+	const start = button(page, "Start microphone")
+	const stop = button(page, "Stop microphone")
+	const mode = page.getByLabel("Caption mode")
+	const target = page.getByLabel("Caption language")
+	assert.equal(await option.isChecked(), false)
+	await option.check()
+	await start.click()
+	await stop.waitFor()
+	assert.ok(await option.isDisabled())
+	await page.evaluate(() => { for (let i = 0; i < 3; i++) window.speak() })
+	await stop.click()
+	await start.click()
+	await stop.waitFor()
+	await page.evaluate(() => window.speak())
+	await stop.click()
+	await start.waitFor()
+	assert.equal(calls.length, 4)
+	const first = [topic, "嗯。", "我们继续。"]
+	assert.deepEqual(JSON.parse(calls[3][1].content), { earlierSpeech: first })
+	assert.doesNotMatch(JSON.stringify(calls), /Wrong caption/)
+	await target.selectOption("ms")
+	assert.ok(await option.isHidden())
+	await target.selectOption("en")
+	await mode.selectOption("realtime")
+	assert.ok(await option.isHidden())
+	await mode.selectOption("live")
+	const openings = []
+	const handoff = Promise.withResolvers()
+	let emit
+	await page.routeWebSocket("**/api/stream", socket => {
+		const send = message => socket.send(JSON.stringify(message))
+		emit = send
+		socket.onMessage(data => {
+			if (typeof data !== "string") return
+			if (data === "stop") return send({ type: "done" })
+			openings.push(JSON.parse(data))
+			send({ type: "ready" })
+			if (openings.length === 2) handoff.resolve()
+		})
+	})
+	await start.click()
+	await stop.waitFor()
+	assert.deepEqual(openings[0].earlierSpeech, [...first, "刚才的交通怎么样？"])
+	const say = (source, replace = 0, keep = 0) => emit({ type: "caption", text: "Traffic", source, replace, keep })
+	say("Eight.")
+	say("Bring lunch.")
+	say("Nine.", 1, 1)
+	emit({ type: "handoff" })
+	await handoff.promise
+	await stop.click()
+	await start.waitFor()
+	assert.deepEqual(openings[1].earlierSpeech.slice(-2), ["Nine.", "Bring lunch."])
+	await view.click()
+	const dialog = page.getByRole("dialog")
+	assert.equal(await dialog.getByRole("region").textContent(), [...first, "刚才的交通怎么样？", "Nine.", "Bring lunch."].join("\n"))
+	await button(dialog, "Close").click()
+	await option.uncheck()
+	assert.ok(await view.isHidden())
+	await option.check()
+	await mode.selectOption("standard")
+	await start.click()
+	await stop.waitFor()
+	await page.evaluate(() => window.speak())
+	await stop.click()
+	await start.waitFor()
+	assert.equal(calls[4].length, 2)
+	await view.click()
+	assert.equal(await dialog.getByRole("region").textContent(), "新的内容。")
+	await button(dialog, "Close").click()
+	assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0])
+	await button(page, "Leave meeting").click()
+	await joinMeeting(page, code)
+	assert.equal(await option.isChecked(), false)
+	assert.ok(await view.isHidden())
+	assert.doesNotMatch(await page.locator("body").textContent(), /新的内容/)
+})
+
+test("the meeting transcript outlasts visible captions and closes on expiry", async t => {
+	const page = await open(await launchBrowser(t), await serve(t), 320)
+	await page.clock.install()
+	const serverTime = Date.now()
+	await page.route("**/api/join", route => route.fulfill({
+		json: { token: "test", serverTime, expiresAt: serverTime + 60_000 },
+	}))
+	const speech = Array.from({ length: 125 }, (_, i) => "Original speech " + i)
+	await page.routeWebSocket("**/api/stream", socket => {
+		socket.onMessage(data => {
+			if (typeof data !== "string" || data === "stop") return
+			socket.send(JSON.stringify({ type: "ready" }))
+			for (const source of speech) socket.send(JSON.stringify({ type: "caption", text: "Caption", source }))
+			socket.send(JSON.stringify({ type: "caption", text: "", replace: 1, keep: 1 }))
+		})
+	})
+	await joinMeeting(page, "ABC123")
+	await page.getByLabel("Caption mode").selectOption("live")
+	await page.getByLabel("Malaysian Mandarin").check()
+	await page.getByLabel("Use meeting transcript").check()
+	await button(page, "Start microphone").click()
+	await page.waitForFunction(() => document.querySelectorAll("#captions p").length === 119)
+	for (const [width, height] of [[480, 320], [568, 320], [320, 568]]) {
+		await page.setViewportSize({ width, height })
+		for (const control of [button(page, "View transcript"), button(page, "Stop microphone")]) {
+			const box = await control.boundingBox()
+			assert.ok(box.y >= 0 && box.y + box.height <= height && box.x >= 0 && box.x + box.width <= width)
+		}
+	}
+	await page.getByLabel("Interface language").selectOption("zh-Hans")
+	await button(page, "查看转写记录").click()
+	const dialog = page.getByRole("dialog")
+	assert.equal(await dialog.getByRole("region").textContent(), [...speech.slice(0, -2), speech.at(-1)].join("\n"))
+	assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+	await page.clock.fastForward(61_000)
+	assert.ok(await dialog.isHidden())
+	assert.doesNotMatch(await page.locator("body").textContent(), /Original speech/)
+})
+
+test("a later Standard clip corrects the original line in place and undo survives a restart", { timeout: 30_000 }, async t => {
+	const earlier = "刚才的交通怎么样？"
+	const original = "How was the traffic just now?"
+	const sources = [earlier, "嗯。", "是指小组里的分享。", "就是弟兄姊妹读经。"]
+	const inputs = []
+	const url = await serve(t, async request => {
+		if (request.url.endsWith("/audio/transcriptions")) {
+			await request.arrayBuffer()
+			return Response.json({ text: sources.shift() })
+		}
+		const { messages } = await request.json()
+		inputs.push(messages)
+		const text = ["Okay.", "I mean sharing in the group.", "The brothers and sisters read together."][inputs.length - 2]
+		const correction = inputs.length > 2 ? { line: 1, from: "traffic", to: "fellowship" } : null
+		const content = inputs.length === 1 ? original : JSON.stringify({ text, correction })
+		return Response.json({ choices: [{ message: { content } }] })
+	})
+	const page = await open(await launchBrowser(t), url, 390)
+	await joinMeeting(page, await createMeeting(page))
+	await page.getByLabel("Use meeting transcript").check()
+	await page.evaluate(data => {
+		window.AudioWorkletNode = class extends GainNode {
+			constructor(context) {
+				super(context)
+				window.speak = () => this.port.onmessage({ data: new Uint8Array(data).buffer })
+			}
+			port = { postMessage: () => this.port.onmessage({ data: "stopped" }), close() {} }
+		}
+	}, [...new Uint8Array(wav())])
+	const lines = page.getByRole("log").locator("p")
+	const start = button(page, "Start microphone")
+	const stop = button(page, "Stop microphone")
+	await start.click()
+	await stop.waitFor()
+	await page.evaluate(() => window.speak())
+	await page.getByText(original, { exact: true }).waitFor()
+	await page.evaluate(() => { for (let i = 0; i < 2; i++) window.speak() })
+	await stop.click()
+	await start.waitFor()
+	assert.deepEqual(await lines.allTextContents(), ["How was the fellowship just now?", "Okay.", "I mean sharing in the group."])
+	await button(page, "Updated · Undo").click()
+	await start.click()
+	await stop.waitFor()
+	await page.evaluate(() => window.speak())
+	await stop.click()
+	await start.waitFor()
+	assert.equal(await lines.first().textContent(), original)
+	assert.equal(inputs.length, 4)
+	assert.doesNotMatch(JSON.stringify(inputs.flatMap(messages => messages.slice(1))), /traffic|fellowship/i)
+	assert.ok(!JSON.stringify(inputs).includes(original))
+	assert.equal(await button(page, "Updated · Undo").count(), 0)
+	await button(page, "View transcript").click()
+	assert.equal(await page.getByRole("dialog").getByRole("region").textContent(), [earlier, "嗯。", "是指小组里的分享。", "就是弟兄姊妹读经。"].join("\n"))
+})
+
+test("Live withdraws a correction with its evidence, respects draft and saved edits, and skips repeated sources", { timeout: 30_000 }, async t => {
+	const page = await open(await launchBrowser(t), await serve(t), 390)
+	const serverTime = Date.now()
+	await page.route("**/api/join", route => route.fulfill({
+		json: { token: "test", serverTime, expiresAt: serverTime + 60_000 },
+	}))
+	let send
+	await page.routeWebSocket("**/api/stream", socket => {
+		send = message => socket.send(JSON.stringify({ type: "caption", ...message }))
+		socket.onMessage(data => {
+			if (typeof data === "string") socket.send(JSON.stringify({ type: data === "stop" ? "done" : "ready" }))
+		})
+	})
+	await joinMeeting(page, "ABC123")
+	await page.getByLabel("Caption mode").selectOption("live")
+	await page.getByLabel("Malaysian Mandarin").check()
+	await page.getByLabel("Use meeting transcript").check()
+	await button(page, "Start microphone").click()
+	await button(page, "Stop microphone").waitFor()
+	const lines = page.getByRole("log").locator("p")
+	const source = "刚才的交通怎么样？"
+	const revision = { source, from: ["traffic"], to: "fellowship" }
+	send({ source, text: "How was the traffic?" })
+	send({ source: "是说读经。", text: "Bible study.", revision })
+	await page.getByText("Bible study.", { exact: true }).waitFor()
+	assert.equal(await lines.first().textContent(), "How was the fellowship?")
+	send({ text: "Okay.", source: "好的。" })
+	send({ replace: 1, keep: 1, text: "I mean driving.", source: "我说的是开车。" })
+	await page.getByText("I mean driving.", { exact: true }).waitFor()
+	assert.deepEqual(await lines.allTextContents(), ["How was the traffic?", "I mean driving.", "Okay."])
+	await button(page, "Review").first().click()
+	const review = page.getByRole("dialog")
+	await review.getByLabel("Edit caption").fill("My wording.")
+	send({ text: "Group meeting.", source: "小组。", revision })
+	await page.getByText("Group meeting.", { exact: true }).waitFor()
+	assert.equal(await lines.first().textContent(), "How was the traffic?")
+	await button(review, "Save").click()
+	send({ text: "Bible reading.", source: "读经。", revision })
+	send({ source, text: "The traffic?" })
+	send({ text: "Last.", source: "最后。", revision })
+	await page.getByText("Last.", { exact: true }).waitFor()
+	assert.equal(await lines.first().textContent(), "My wording.")
+	assert.equal(await lines.nth(-2).textContent(), "The traffic?")
+	assert.equal(await button(page, "Updated · Undo").count(), 0)
+	await button(page, "Stop microphone").click()
+	await button(page, "Start microphone").waitFor()
+	await page.getByLabel("Use meeting transcript").uncheck()
+	await button(page, "Start microphone").click()
+	await button(page, "Stop microphone").waitFor()
+	send({ text: "Traffic report.", source })
+	send({ text: "Disabled.", source: "读经。", revision })
+	await page.getByText("Disabled.", { exact: true }).waitFor()
+	assert.equal(await lines.nth(-2).textContent(), "Traffic report.")
+	assert.equal(await button(page, "Updated · Undo").count(), 0)
+})

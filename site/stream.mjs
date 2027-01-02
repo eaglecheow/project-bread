@@ -1,3 +1,5 @@
+import { excerpts } from "./caption-context.mjs"
+
 const retryDelays = [400, 800, 1600, 3200]
 const transientCloses = new Set([1001, 1005, 1006, 1011, 1012, 1013, 1014])
 const healthyMs = 30_000
@@ -10,9 +12,10 @@ const maxLeadMs = 400
 export function openStream(url, run, { active, receiver, status, finish }) {
 	const { signal } = run.controller
 	const live = run.mode === "live"
-	const opening = JSON.stringify({
+	const opening = () => JSON.stringify({
 		token: run.session.token, mode: run.mode, lang: run.language, speech: run.speech,
 		handoff: live || undefined,
+		earlierSpeech: run.transcript ? excerpts(run.transcript) : undefined,
 	})
 	let resolveReady
 	const ready = new Promise(resolve => { resolveReady = resolve })
@@ -174,7 +177,7 @@ export function openStream(url, run, { active, receiver, status, finish }) {
 		}
 		current = transport
 		socket.onopen = () => {
-			if (valid() && run.phase !== "finishing") socket.send(opening)
+			if (valid() && run.phase !== "finishing") socket.send(opening())
 		}
 		socket.onerror = lost
 		socket.onclose = ({ code }) => {

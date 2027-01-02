@@ -461,9 +461,9 @@ p { margin: 0; }
 	cursor: pointer;
 }
 
-#malaysian-mandarin { width: 17px; height: 17px; margin: 0; accent-color: var(--green); }
-#topic-words { gap: 4px; padding: 6px 0; color: inherit; }
-#topic-words span:first-child { text-decoration: underline; text-underline-offset: 3px; }
+#speech-settings input { width: 17px; height: 17px; margin: 0; accent-color: var(--green); }
+#speech-settings button { gap: 4px; padding: 6px 0; color: inherit; }
+#topic-words span:first-child, #view-transcript { text-decoration: underline; text-underline-offset: 3px; }
 #speech-settings label:has(:disabled), #topic-words:disabled { cursor: default; color: var(--muted); }
 
 dialog {
@@ -485,14 +485,15 @@ dialog textarea[aria-invalid] { border-color: var(--error); }
 .dialog-actions button { width: auto; min-height: 44px; padding: 8px 20px; border-radius: 24px; font-size: 16px; }
 .dialog-actions button:disabled { cursor: default; opacity: .55; }
 
-#review-source {
-	max-height: 22svh;
+#transcript-text { max-height: 50svh; margin-top: 14px; line-height: 1.7; }
+#transcript-text, #review-source {
 	overflow-y: auto;
 	overflow-wrap: anywhere;
 	white-space: pre-wrap;
 	font-size: 18px;
 }
 
+#review-source { max-height: 22svh; }
 #review-source mark { background: #ffedb5; color: inherit; border-radius: 3px; }
 
 .caption-scroll {
@@ -623,7 +624,14 @@ dialog textarea[aria-invalid] { border-color: var(--error); }
 	.mic-button { width: 100%; }
 }
 
+@media (max-width: 555px) {
+	#speech-settings { display: grid; grid-template-columns: auto 1fr; column-gap: 8px; }
+	#speech-settings button { justify-self: start; }
+	#transcript-option { grid-column: 1; }
+}
+
 @media (max-width: 360px) {
+	#speech-settings { font-size: 13px; }
 	header { padding-inline: 12px; gap: 6px; }
 	nav { gap: 7px; }
 	.outline { padding-inline: 9px; }
@@ -638,6 +646,12 @@ dialog textarea[aria-invalid] { border-color: var(--error); }
 	.meeting { margin-top: 10px; padding-bottom: 12px; }
 	.caption-placeholder { gap: 8px; }
 	.caption-placeholder .sprig { width: 96px; height: auto; }
+}
+
+@media (max-width: 459px) and (max-height: 620px) {
+	.caption-scroll { flex-basis: 90px; padding-block: 8px; }
+	.caption-placeholder .sprig { display: none; }
+	.meeting-footer { gap: 6px; margin-top: 8px; }
 }
 
 @media (min-width: 460px) and (max-height: 430px) {
@@ -669,6 +683,8 @@ dialog textarea[aria-invalid] { border-color: var(--error); }
 	.meeting { margin-top: 4px; padding-bottom: 4px; }
 	.meeting-title { margin-bottom: 6px; }
 	#speech-settings { margin-bottom: 2px; }
+	#speech-settings label { min-height: 30px; }
+	#speech-settings button { padding-block: 4px; }
 	.caption-scroll { flex-basis: 74px; padding-block: 4px; }
 	.caption-placeholder .sprig { display: none; }
 	.meeting-footer { margin-top: 4px; }

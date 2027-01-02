@@ -9,7 +9,7 @@ function latinCaption(text) {
 	return /\p{Script=Han}/u.test(text) ? "Caption " + Buffer.from(text).toString("base64url") : text
 }
 
-function stream(t, lang, response, hwmr, speech, handoff) {
+function stream(t, lang, response, hwmr, speech, handoff, earlierSpeech) {
 	t.mock.timers.enable({ apis: ["Date", "setTimeout"] })
 	const calls = []
 	const requests = []
@@ -29,7 +29,7 @@ function stream(t, lang, response, hwmr, speech, handoff) {
 	const receive = liveTranslation(lang, "test", controller.signal, message => messages.push(message), error => {
 		messages.push(error ?? "done")
 		controller.abort()
-	}, { hwmr, hints: liveHints(hwmr), speech, handoff })
+	}, { hwmr, hints: liveHints(hwmr), speech, handoff, earlierSpeech })
 	return {
 		calls, messages, requests, controller,
 		tick: ms => t.mock.timers.tick(ms),
@@ -1262,4 +1262,31 @@ test("time used to finish a clause does not accumulate in the next continuous ph
 		tick(560)
 	}
 	assert.deepEqual(phrases, ["我不想迟到。", "去那边的最后一班车"])
+})
+
+test("Live replaces superseded speech in meeting context while preserving the following line", async t => {
+	const { delta, advance, complete, requests, messages } = stream(t, "en", "Wrong translation.", undefined, undefined, true, ["Old topic."])
+	for (const phrase of ["Meet in Johor Bahru.", "Eight.", "Bring lunch."]) {
+		delta(phrase, "one")
+		await advance(31_000)
+	}
+	complete("Meet in Johor Bahru. Nine. Bring lunch. On time.", "one")
+	await advance(2000)
+	assert.deepEqual(messages.at(-1), { type: "caption", text: "Wrong translation.", source: "Nine.", replace: 1, keep: 1 })
+	await advance(2000)
+	assert.deepEqual(JSON.parse(requests.at(-1).messages[1].content).earlierSpeech,
+		["Old topic.", "Meet in Johor Bahru.", "Nine.", "Bring lunch."])
+})
+
+test("Live can recall a recurring term after it has fallen out of a translation prompt", async t => {
+	const { delta, advance, requests } = stream(t, "en", "Traffic.", undefined, undefined, true, ["Opening topic."])
+	const clue = "今天交通的题目是生命。"
+	for (const phrase of [clue, ...Array.from({ length: 8 }, (_, i) => "Meeting item " + i + "."), "嗯。", "刚才的交通怎么样？"]) {
+		delta(phrase, "one")
+		await advance(3000)
+	}
+	const context = request => JSON.parse(request.messages[1].content).earlierSpeech
+	assert.ok(!context(requests.at(-3)).includes(clue))
+	assert.ok(context(requests.at(-1)).includes(clue))
+	assert.ok(requests.every(request => context(request).length <= 6))
 })

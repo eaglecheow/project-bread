@@ -2,6 +2,7 @@ import { LANGUAGES, providerFailure, transcriptionPrompt } from "./caption.mjs"
 import { hwmrContext, liveHints } from "./hwmr.mjs"
 import { liveTranslation } from "./live.mjs"
 import { liveInput } from "./live-input.mjs"
+import { maxExcerptBytes, validExcerpts } from "../site/caption-context.mjs"
 import { validSpeech } from "../site/speech.mjs"
 
 const baseUrl = "https://api.openai.com/v1/realtime"
@@ -141,7 +142,7 @@ export function streamCaptions(key, authorize) {
 
 	async function connect(data) {
 		phase = "opening"
-		if (typeof data !== "string" || data.length > 768) return finish("invalid_request")
+		if (typeof data !== "string" || data.length > 768 + maxExcerptBytes) return finish("invalid_request")
 		let settings
 		try {
 			settings = JSON.parse(data)
@@ -149,8 +150,11 @@ export function streamCaptions(key, authorize) {
 			return finish("invalid_request")
 		}
 		if (!settings || typeof settings !== "object" || Array.isArray(settings)) return finish("invalid_request")
-		const { mode, lang, token, speech, handoff, ...extra } = settings
-		if (Object.keys(extra).length || (speech === undefined && data.length > 256)) return finish("invalid_request")
+		const { mode, lang, token, speech, handoff, earlierSpeech, ...extra } = settings
+		if (Object.keys(extra).length) return finish("invalid_request")
+		if (earlierSpeech === undefined) {
+			if (data.length > (speech === undefined ? 256 : 768)) return finish("invalid_request")
+		} else if (mode !== "live" || lang !== "en" || !validExcerpts(earlierSpeech)) return finish("invalid_request")
 		if (handoff !== undefined && (mode !== "live" || handoff !== true)) return finish("invalid_request")
 		if (speech !== undefined && (mode !== "live" || !validSpeech(speech))) return finish("invalid_request")
 		if (typeof mode !== "string" || !Object.hasOwn(modes, mode)) return finish("invalid_request")
@@ -180,7 +184,7 @@ export function streamCaptions(key, authorize) {
 		provider.addEventListener("close", providerClosed, events)
 		const hints = liveHints(result.hwmr)
 		if (protocol === modes.live) {
-			transcribe = liveTranslation(lang, key, signal, send, finish, { hints, hwmr: result.hwmr, speech, handoff })
+			transcribe = liveTranslation(lang, key, signal, send, finish, { hints, hwmr: result.hwmr, speech, handoff, earlierSpeech })
 			if (lang === "en" || lang === "zh-Hans" || lang === "zh-Hant") {
 				input = liveInput({
 					append, commit, finish, signal: source.signal,

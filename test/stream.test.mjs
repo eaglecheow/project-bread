@@ -20,7 +20,7 @@ async function service(t, respond, bindings = {}, translation) {
 			const text = typeof translation === "function"
 				? await translation(call.body.messages.at(-1).content, call.body)
 				: translation ?? (call.body.response_format || /Malay \(Bahasa Melayu\)/.test(call.body.messages[0].content) ? "Translation" : "译文")
-			const content = call.body.response_format ? JSON.stringify({ text }) : text
+			const content = call.body.response_format ? JSON.stringify(typeof text === "string" ? { text } : text) : text
 			return Response.json({ choices: [{ message: { content } }] })
 		}
 		if (typeof respond === "number") return new Response("Private failure", { status: respond })
@@ -108,6 +108,9 @@ test("a stream accepts speech only in a bounded, valid Live opening message", op
 		["{"], ["null"], [{ speech }], [{ speech: null }], [{ ...live, speech: null }],
 		[{ ...live, speech: { ...speech, terms: ["bad\nterm"] } }],
 		[{ ...live, speech: { ...speech, glossary: [] } }], [{ ...live, source: "forged" }],
+		[{ earlierSpeech: [] }], [{ ...live, lang: "ms", earlierSpeech: [] }],
+		[{ ...live, earlierSpeech: null }], [{ ...live, earlierSpeech: ["x".repeat(161)] }],
+		[{ ...live, earlierSpeech: Array(7).fill("x") }], [{ ...live, earlierSpeech: [] }, 5000],
 		[live, 257], [{ ...live, speech }, 769],
 	]) {
 		const { read } = await open(input, length)
@@ -609,4 +612,44 @@ test("a stream consumes the shared daily budget while open and stops on exhausti
 	await calls[0].closed
 	assert.equal((await (await open()).read()).error, "rate_limited")
 	assert.equal(calls.length, 1)
+})
+
+test("Live keeps meeting excerpts out of recognition and returns the original speech", options, async t => {
+	const earlierSpeech = ["Earlier secret topic."]
+	const transcript = "刚才的交通怎么样？"
+	const { open, calls } = await service(t, ({ type }, send) => {
+		if (type === "input_audio_buffer.commit") {
+			send({ type: "conversation.item.input_audio_transcription.completed", item_id: "1", transcript })
+		}
+	})
+	const { socket, read } = await open({ mode: "live", lang: "en", earlierSpeech })
+	assert.deepEqual(await read(), { type: "ready" })
+	socket.send(frame)
+	socket.send("stop")
+	assert.deepEqual(await read(), { type: "caption", text: "Translation", source: transcript })
+	assert.deepEqual(await read(), { type: "done" })
+	assert.ok(!JSON.stringify(calls[0].messages).includes(earlierSpeech[0]))
+	assert.deepEqual(JSON.parse(calls[1].body.messages[1].content), { earlierSpeech })
+})
+
+test("Live returns a verified term correction with the new caption in one provider request", options, async t => {
+	const earlierSpeech = ["刚才的交通怎么样？", "嗯。"]
+	const transcript = "是指小组里的分享。"
+	const text = "I mean the sharing in the small group."
+	const correction = { line: 1, term: "交通", from: ["traffic"], to: "fellowship" }
+	const { open, calls } = await service(t, ({ type }, send) => {
+		if (type === "input_audio_buffer.commit") {
+			send({ type: "conversation.item.input_audio_transcription.completed", item_id: "1", transcript })
+		}
+	}, {}, { text, correction })
+	const { socket, read } = await open({ mode: "live", lang: "en", earlierSpeech })
+	assert.deepEqual(await read(), { type: "ready" })
+	socket.send(frame)
+	socket.send("stop")
+	assert.deepEqual(await read(), {
+		type: "caption", text, source: transcript,
+		revision: { source: earlierSpeech[0], from: ["traffic"], to: "fellowship" },
+	})
+	assert.deepEqual(await read(), { type: "done" })
+	assert.equal(calls.length, 2)
 })

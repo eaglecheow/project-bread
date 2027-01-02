@@ -265,7 +265,22 @@
 					<span data-copy="topicWords">Topic words</span>
 					<span id="topic-count">(0)</span>
 				</button>
+				<label id="transcript-option">
+					<input type="checkbox" id="use-transcript" autocomplete="off" aria-describedby="meeting-privacy">
+					<span data-copy="useTranscript">Use meeting transcript</span>
+				</label>
+				<button type="button" id="view-transcript" aria-haspopup="dialog" data-copy="viewTranscript" hidden>View transcript</button>
 			</div>
+			<dialog id="transcript-dialog" aria-labelledby="transcript-heading">
+				<form method="dialog">
+					<h2 id="transcript-heading" data-copy="meetingTranscript">Meeting transcript</h2>
+					<p data-copy="transcriptHelp">Recognized speech up to the moment you opened this view. It may contain errors or gaps. Turning off the transcript or leaving clears it.</p>
+					<div id="transcript-text" dir="auto" role="region" data-label="recognizedSpeech" aria-label="Recognized speech" tabindex="0" autofocus></div>
+					<div class="dialog-actions">
+						<button type="submit" class="primary" data-copy="close">Close</button>
+					</div>
+				</form>
+			</dialog>
 			<dialog id="topic-dialog" aria-labelledby="topic-heading">
 				<form method="dialog" autocomplete="off">
 					<h2 id="topic-heading" data-copy="topicWords">Topic words</h2>
