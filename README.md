@@ -16,7 +16,7 @@ Anyone with a code can join during the three hours after the host generates it. 
 
 ### Choose a caption mode
 
-Each listener starts in **Standard**. To change modes or switch languages while streaming, stop the microphone, wait for the last captions, then choose again. Your selection stays in this tab until you leave the meeting. If a stream fails, retry or choose another mode. Bread never switches modes automatically.
+Each listener starts in **Standard**. To change modes or switch languages while streaming, stop the microphone, wait for the last captions, then choose again. Your selection stays in this tab until you leave the meeting. Bread never switches modes automatically.
 
 | Mode | How captions arrive | Languages |
 | --- | --- | --- |
@@ -26,15 +26,21 @@ Each listener starts in **Standard**. To change modes or switch languages while 
 
 Both streaming modes send audio during pauses. Stop the microphone during breaks to avoid paying for silence. Realtime Translate also produces translated audio. The Worker discards that audio and sends only text to the browser.
 
+**Live + translate** reconnects automatically after a brief outage. The microphone stays on while you see **Reconnecting to live captions**. Your settings, earlier lines and edits stay in the tab. Check any words spoken around the break with the speaker. If the microphone stops, follow the message on screen before you restart it.
+
 For English captions, Standard and Live + translate use examples of Malaysian Mandarin mixed with English and Malay. They also use up to two recent captions to interpret the next phrase. For example, after a discussion about a church meeting, 交通 can mean “fellowship”. On a drive to Johor Bahru it can mean “traffic”.
 
-In the last second of a six-second clip, Standard can send the clip after 120 ms of quiet. Live + translate waits briefly for endings such as 可以吗 before it translates a request. If the final transcript changes a statement to a question or corrects a time, Live updates the caption in place. Realtime Translate uses a separate model.
+With Malaysian Mandarin enabled, Standard can send the first clip after 2.5 seconds if the speaker pauses for 120 ms. From the five-second mark it can send any clip after 60 ms of quiet. The default setting waits for 120 ms of quiet in that last second.
+
+Live + translate waits briefly for endings such as 可以吗 before it translates a request. If the final transcript changes a statement to a question or corrects a time, Live updates the caption in place. Realtime Translate uses a separate model.
 
 ### Use Malaysian Mandarin
 
 In **Standard** or **Live + translate**, turn on **Malaysian Mandarin** before you start the microphone. This optional setting describes how people speak. You can choose any caption language. Stop the microphone to change the setting or its topic words. Both reset when you leave the meeting.
 
-The setting adds guidance for conversations that mix Mandarin, English, Malay, Cantonese and Hokkien. Bread asks the models to preserve questions, refusals, corrections, local units and names. Live recognition also listens for Malay alongside English and Mandarin.
+The setting adds guidance for conversations that mix Mandarin, English, Malay, Cantonese and Hokkien. Live recognition also listens for Malay alongside English and Mandarin. Bread asks the models to preserve who did what, questions, refusals, corrections, units and names.
+
+Bread selects language hints from each phrase. For example, 酱 can mean “so” in 做么酱贵 or “sauce” in 辣椒酱. In a price, 块 can mean ringgit. In 三块豆腐 it counts pieces. Live can wait for the rest of a phrase such as 不要给他 or tak payah before it asks for a translation. A word the recognizer missed can still change the meaning.
 
 Leave **Topic words** empty at first. If Bread misses a name, open **Topic words**, enter one spelling per line and choose **Save**. Try `KTM Komuter` or `DuitNow`. Use up to eight entries with at most 32 characters each. This list belongs to the listener. It is separate from the host’s meeting glossary. Bread sends these spellings to OpenAI when you use the setting. Leave out private notes.
 
@@ -122,6 +128,8 @@ Visit the Worker’s `/health` endpoint and check for `{"keyConfigured":true}`.
 
 ### 2. Publish the client
 
+Deploy the Worker first. The new Live client sends `handoff: true` when it opens a connection. An older Worker rejects this field. The new Worker accepts older clients and only requests handoffs from clients that support them.
+
 1. Confirm that the repository’s GitHub plan supports Pages for private repositories. A Pages site can be public even when its repository is private. Review the visibility before publishing.
 2. Once the workflow is on the default branch, go to **Settings → Pages → Build and deployment** and select **GitHub Actions**.
 3. The workflow uses the production Worker automatically in `eaglecheow/project-bread`. For a fork, go to **Settings → Secrets and variables → Actions → Variables** and add a repository variable named `BREAD_API_ORIGIN`. Use your Worker's public HTTPS origin with no path, such as `https://project-bread-api.example.workers.dev`.
@@ -137,10 +145,12 @@ To inspect the static output locally, run `BREAD_API_ORIGIN=https://project-brea
 - Bread holds session tokens, the meeting glossary, topic words and the latest 120 captions in tab memory. Captions available for review include recognized speech and local edits. It does not save audio or captions to a database. The Worker stores each code’s optional glossary as plain text alongside the hashed code. It also stores hashes of tokens and client addresses, expiry times and counters for authentication and rate limits. It discards expired records on subsequent access.
 - For English, Bread can send OpenAI the last two captions from the same microphone run, up to 30 seconds old. Standard sends up to 320 characters of each English caption with the next clip. Live + translate also sends up to 240 characters of the corresponding transcript per caption. This adds input tokens. Changing the target language or restarting the microphone clears the context, even if earlier captions remain on screen.
 - Each active listener uses the project’s API quota. The Worker sends audio to OpenAI. Standard and Live + translate also send transcripts for translation. Only Live + translate sends matching built-in HWMR terms to OpenAI. Custom glossary pairs, edited pairs, and glossary corrections stay in Bread. Optional listener topic words go to OpenAI with Malaysian Mandarin enabled. Glossary hints add input tokens to translation requests. Review [OpenAI’s data controls](https://platform.openai.com/docs/guides/your-data) before using Bread with sensitive conversations. Automated captions can contain errors.
-- Standard accepts mono, 16 kHz, 16-bit PCM WAV clips up to eight seconds. The Worker rejects malformed clips and skips digital silence. If the buffer reaches six seconds with Malaysian Mandarin enabled, Standard looks for a quiet 60 ms interval in the last second. It carries the remaining audio into the next clip. This can increase the number of uploads.
+- Standard accepts mono, 16 kHz, 16-bit PCM WAV clips up to eight seconds. The Worker rejects malformed clips and skips digital silence. For continuous speech, the browser sends each clip at six seconds. Earlier cuts can increase the number of uploads.
 - Live can wait up to 500 ms longer for a split quantity or negative phrase. Stop releases any remaining text. A translation already in progress or the interval between requests can add delay.
 - Standard and Live retry a malformed translation once within the original timeout. If the retry still contains a detected label, explanation or Chinese characters in English or Malay, Bread marks the caption as unavailable. Longer prompts and retries can increase OpenAI costs.
-- Streaming modes send continuous 24 kHz mono PCM16 audio, including silence, in 200 ms frames through the Worker’s `/api/stream` WebSocket. Silence can incur charges. Each stream ends after 55 minutes, when access expires, or after eight seconds without frames. Start again to continue if your meeting is still active. Stop allows up to 12 seconds for final captions. Leaving cancels the stream.
+- Streaming modes send continuous 24 kHz mono PCM16 audio, including silence, in 200 ms frames through the Worker’s `/api/stream` WebSocket. Silence can incur charges. The Worker closes an idle connection after eight seconds without frames. Stop allows the Worker up to 12 seconds for final captions. Leaving cancels the stream.
+- For Live clients that send `handoff: true`, the Worker requests a fresh connection on the 40th external request and allows at most 49 per connection. It counts the provider connection and every translation attempt. The browser sends each frame to one connection while the previous one finishes its captions. Each new connection requires authorization, uses a quota unit and starts with fresh translation context. The 55-minute microphone limit and meeting expiry still apply across connections.
+- During a Live outage the tab holds up to 3.6 seconds of unsent audio in memory. It discards older frames and never resends audio it already sent. Live retries up to four times. After 30 seconds of steady audio it can retry four times again. Access errors, quota limits and a rejected provider key stop the stream. Stop during a disconnection discards unsent audio.
 - `DAILY_CAPTION_LIMIT` in [wrangler.jsonc](wrangler.jsonc) defaults to 18,000 units across all listeners in a 24-hour window starting with the first use. One authorized clip attempt or stream start costs one unit. A stream uses another unit every three seconds. Rejoining or generating a new code cannot reset the limit. Actual charges depend on audio duration and model usage.
 
 | Operation | Per client | Across the site |
