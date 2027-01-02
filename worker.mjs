@@ -2,14 +2,14 @@ import { DurableObject } from "cloudflare:workers"
 import { caption, LANGUAGES, MAX_WAV_BYTES } from "./server/caption.mjs"
 import { selectedHwmr } from "./server/hwmr.mjs"
 import { streamCaptions } from "./server/stream.mjs"
-import { maxCaptionLength, maxExchanges } from "./site/caption-context.mjs"
+import { maxCaptionLength, maxExchanges, maxExcerptBytes, validExcerpts } from "./site/caption-context.mjs"
 import { glossaryProblem } from "./site/glossary.mjs"
 import { validSpeech } from "./site/speech.mjs"
 
 const minute = 60_000
 const hour = 60 * minute
 const maxCodeBodyBytes = 192 * 1024
-const maxCaptionFormBytes = MAX_WAV_BYTES + maxExchanges * maxCaptionLength * 4 + 1024
+const maxCaptionFormBytes = MAX_WAV_BYTES + Math.max(maxExchanges * maxCaptionLength * 4, maxExcerptBytes) + 1024
 const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 const invalid = { error: "invalid_request" }
 const unauthorized = { error: "unauthorized" }
@@ -150,8 +150,20 @@ async function captionForm(body, contentType) {
 	}
 	const [audio, duplicate] = form.getAll("audio")
 	const captions = form.getAll("context")
-	if ([...form.keys()].some(name => name !== "audio" && name !== "context")) return null
+	if ([...form.keys()].some(name => name !== "audio" && name !== "context" && name !== "earlierSpeech")) return null
 	if (duplicate !== undefined || !(audio instanceof Blob) || audio.type !== "audio/wav") return null
+	if (form.has("earlierSpeech")) {
+		const values = form.getAll("earlierSpeech")
+		if (captions.length || values.length !== 1 || typeof values[0] !== "string") return null
+		let earlierSpeech
+		try {
+			earlierSpeech = JSON.parse(values[0])
+		} catch {
+			return null
+		}
+		if (!validExcerpts(earlierSpeech)) return null
+		return { audio: await audio.arrayBuffer(), earlierSpeech }
+	}
 	if (!captions.length || captions.length > maxExchanges || captions.some(text =>
 		typeof text !== "string" || !text.trim() || [...text].length > maxCaptionLength || /\p{Cc}/u.test(text))) return null
 	return { audio: await audio.arrayBuffer(), context: captions.map(text => ({ text })) }
@@ -262,7 +274,7 @@ export default {
 			if (!clip) return json(invalid, 400)
 			if (clip.audio.byteLength > MAX_WAV_BYTES) return json({ error: "too_large" }, 413)
 			try {
-				return json(await caption(clip.audio, lang, key, { context: clip.context, speech }))
+				return json(await caption(clip.audio, lang, key, { context: clip.context, earlierSpeech: clip.earlierSpeech, speech }))
 			} catch (error) {
 				if (error instanceof RangeError) return json(invalid, 400)
 				return json({ error: "caption_unavailable" }, 502)

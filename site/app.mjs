@@ -1,6 +1,6 @@
 import { startMicrophone } from "./microphone.mjs"
 import { openStream } from "./stream.mjs"
-import { exchange, recent } from "./caption-context.mjs"
+import { exchange, excerpts, recent, revisedText } from "./caption-context.mjs"
 import { glossaryProblem, glossarySourceKey, maxGlossaryPairs, realtimeCorrections } from "./glossary.mjs"
 import { hwmrGlossary } from "./hwmr.mjs"
 import { validSpeech } from "./speech.mjs"
@@ -12,6 +12,11 @@ const interfaceSelect = byId("interface-language")
 const captionLanguage = byId("caption-language")
 const captionMode = byId("caption-mode")
 const malaysian = byId("malaysian-mandarin")
+const useTranscript = byId("use-transcript")
+const viewTranscript = byId("view-transcript")
+const transcriptDialog = byId("transcript-dialog")
+const transcriptText = byId("transcript-text")
+const transcriptCaptions = new Map()
 const topicWords = byId("topic-words")
 const topicDialog = byId("topic-dialog")
 const topicTerms = byId("topic-terms")
@@ -204,7 +209,7 @@ class ApiError extends Error {
 	}
 }
 
-async function post(path, { signal, token, data, audio, context, speech, keepalive } = {}) {
+async function post(path, { signal, token, data, audio, context, earlierSpeech, speech, keepalive } = {}) {
 	const headers = {}
 	let body
 	if (token) headers.Authorization = `Bearer ${token}`
@@ -213,10 +218,11 @@ async function post(path, { signal, token, data, audio, context, speech, keepali
 		body = JSON.stringify(data)
 	} else if (audio) {
 		if (speech) headers["X-Bread-Speech"] = encodeURIComponent(JSON.stringify(speech))
-		if (context?.length) {
+		if (earlierSpeech || context?.length) {
 			body = new FormData()
 			body.set("audio", new Blob([audio], { type: "audio/wav" }), "meeting.wav")
-			for (const { text } of context) body.append("context", text)
+			if (earlierSpeech) body.set("earlierSpeech", JSON.stringify(earlierSpeech))
+			else for (const { text } of context) body.append("context", text)
 		} else {
 			headers["Content-Type"] = "audio/wav"
 			body = audio
@@ -263,6 +269,7 @@ function openSession(kind, result) {
 	}
 	if (kind === "meeting") current.speech = { profile: "zh-MY", terms: [] }
 	session = current
+	updateTranscriptControls()
 	setCopy(byId("admin-error"), "")
 	setCopy(byId("meeting-error"), "")
 	setCopy(byId("create-code"), "createCode")
@@ -276,12 +283,17 @@ function closeSession(view = "join", error = "", focus = true) {
 	session = null
 	if (current) {
 		clearTimeout(current.timer)
+		if (current.transcript) current.transcript.length = 0
 		current.controller.abort()
 		if (current.capture) {
 			current.capture.controller.abort()
 			current.capture.queue.length = 0
 		}
 	}
+	transcriptCaptions.clear()
+	useTranscript.checked = false
+	transcriptDialog.close()
+	transcriptText.replaceChildren()
 	closeReview()
 	captionLog.replaceChildren()
 	captionScroll.scrollTop = 0
@@ -589,7 +601,54 @@ function updateMode() {
 	captionLanguage.value = language
 	if (direct && language.startsWith("zh-")) captionLanguage.value = "zh"
 	if (!direct && language === "zh") captionLanguage.value = session?.script ?? "zh-Hans"
-	setCopy(byId("meeting-privacy"), mode === "standard" ? "meetingPrivacy" : mode + "Privacy")
+	updateTranscriptControls()
+}
+
+function updateTranscriptControls() {
+	const mode = captionMode.value
+	const available = mode !== "realtime" && captionLanguage.value === "en"
+	byId("transcript-option").hidden = !available
+	viewTranscript.hidden = !available || !session?.transcript?.length
+	const privacy = mode === "standard" ? "meetingPrivacy" : mode + "Privacy"
+	setCopy(byId("meeting-privacy"), available && useTranscript.checked ? mode + "TranscriptPrivacy" : privacy)
+}
+
+captionLanguage.addEventListener("change", updateTranscriptControls)
+useTranscript.addEventListener("change", () => {
+	transcriptCaptions.clear()
+	session.transcript = useTranscript.checked ? [] : undefined
+	updateTranscriptControls()
+})
+
+viewTranscript.addEventListener("click", () => {
+	if (!checkSession(session)) return
+	transcriptText.textContent = session.transcript.join("\n")
+	transcriptDialog.showModal()
+	transcriptText.scrollTop = 0
+})
+transcriptDialog.addEventListener("close", () => transcriptText.replaceChildren())
+
+function recordSpeech(lines, caption, { source, revision, replace = 0, keep = 0 }) {
+	lines.splice(lines.length - keep - replace, replace, ...(source ? [source] : []))
+	viewTranscript.hidden = !lines.length || captionLanguage.value !== "en"
+	for (const previous of transcriptCaptions.keys()) {
+		if (!previous.entry.isConnected) transcriptCaptions.delete(previous)
+	}
+	if (!caption || !source) return
+	transcriptCaptions.set(caption, source)
+	if (typeof revision?.source !== "string") return
+	const excerpt = revision.source.trim()
+	if (!excerpt) return
+	let matchedSource
+	for (const [index, line] of lines.entries()) {
+		if (excerpts([line])[0]?.trim() !== excerpt) continue
+		if (matchedSource || index >= lines.length - keep - 1) return
+		matchedSource = line
+	}
+	if (!matchedSource) return
+	for (const [target, speech] of transcriptCaptions) {
+		if (speech === matchedSource) reviseCaption(target, revision, caption)
+	}
 }
 
 captionMode.addEventListener("change", updateMode)
@@ -597,6 +656,7 @@ captionMode.addEventListener("change", updateMode)
 function setMicPhase(phase) {
 	captionMode.disabled = phase !== "stopped"
 	malaysian.disabled = captionMode.disabled
+	useTranscript.disabled = captionMode.disabled
 	topicWords.disabled = captionMode.disabled
 	captionLanguage.disabled = captionMode.disabled && captionMode.value !== "standard"
 	const labels = micLabels[phase]
@@ -711,6 +771,7 @@ reviewText.form.addEventListener("submit", event => {
 	const text = reviewText.value.trim()
 	if (!text || text === reviewValue(caption)) return
 	const follow = followsCaptions()
+	clearUpdate(caption)
 	caption.edited = true
 	delete caption.line.dataset.copy
 	caption.line.lang = caption.language
@@ -719,6 +780,49 @@ reviewText.form.addEventListener("submit", event => {
 	if (follow) captionScroll.scrollTop = captionScroll.scrollHeight
 	closeReview()
 })
+
+function captionControls(caption) {
+	if (caption.entry === caption.line) {
+		const entry = document.createElement("div")
+		entry.className = "reviewable"
+		caption.line.replaceWith(entry)
+		entry.append(caption.line)
+		caption.entry = entry
+	}
+	return caption.entry
+}
+
+function clearUpdate(caption, restore = false) {
+	if (!caption.update) return
+	const { original, undo } = caption.update
+	caption.update = undefined
+	undo.remove()
+	if (!caption.button) {
+		caption.entry.replaceWith(caption.line)
+		caption.entry = caption.line
+	}
+	if (restore) setCaption(caption, { text: original, source: caption.source })
+}
+
+function reviseCaption(target, revision, evidence) {
+	if (target.edited || target.update || target.undone || target === reviewing) return
+	const original = reviewValue(target)
+	const text = revisedText(original, revision)
+	if (!text) return
+	const follow = followsCaptions()
+	const undo = document.createElement("button")
+	undo.type = "button"
+	undo.title = original
+	setCopy(undo, "undoUpdate")
+	undo.addEventListener("click", () => {
+		target.undone = true
+		clearUpdate(target, true)
+	})
+	target.update = { original, undo, evidence }
+	target.line.textContent = text
+	captionControls(target).append(undo)
+	if (follow) captionScroll.scrollTop = captionScroll.scrollHeight
+}
 
 function setCaption(caption, { text, source, missing }) {
 	const { line, language, edited } = caption
@@ -735,15 +839,11 @@ function setCaption(caption, { text, source, missing }) {
 		}
 	}
 	if (source && !caption.button) {
-		const entry = document.createElement("div")
-		entry.className = "reviewable"
 		const button = document.createElement("button")
 		button.type = "button"
 		button.setAttribute("aria-haspopup", "dialog")
 		button.addEventListener("click", () => openReview(caption))
-		line.replaceWith(entry)
-		entry.append(line, button)
-		caption.entry = entry
+		captionControls(caption).append(button)
 		caption.button = button
 	} else if (!source && caption.button && !edited) {
 		if (open) closeReview()
@@ -800,8 +900,18 @@ function updateLiveCaptions(lines, result, { replace = 0, keep = 0 }, language) 
 	const start = Math.max(0, end - replace)
 	const follow = followsCaptions()
 	const removed = lines.splice(start, end - start)
+	for (const caption of removed) {
+		clearUpdate(caption)
+		transcriptCaptions.delete(caption)
+	}
+	if (removed.length) {
+		for (const target of transcriptCaptions.keys()) {
+			if (target.update && removed.includes(target.update.evidence)) clearUpdate(target, true)
+		}
+	}
+	let caption
 	if (result.text || result.missing) {
-		let caption = removed.find(line => line.edited) ?? removed.find(line => line === reviewing) ?? removed[0]
+		caption = removed.find(line => line.edited) ?? removed.find(line => line === reviewing) ?? removed[0]
 		if (caption) {
 			setCaption(caption, result)
 			removed.splice(removed.indexOf(caption), 1)
@@ -817,6 +927,7 @@ function updateLiveCaptions(lines, result, { replace = 0, keep = 0 }, language) 
 	}
 	captionPlaceholder.hidden = !!captionLog.childElementCount
 	if (follow) captionScroll.scrollTop = captionScroll.scrollHeight
+	return caption
 }
 
 function appendDelta(line, text, language, correction, earlier) {
@@ -859,6 +970,7 @@ function updateCorrections(drafts, { lines, stable }, language) {
 function streamReceiver(run) {
 	const correct = run.mode === "realtime" && realtimeCorrections(run.session.glossary, run.language)
 	const liveLines = []
+	let connectionTranscriptCount = 0
 	let drafts = []
 	let line
 	let earlier
@@ -866,8 +978,17 @@ function streamReceiver(run) {
 		const { type, text, correction } = message
 		if (type === "caption") {
 			const result = translation(message, run.speech)
+			if (run.transcript) {
+				const { replace = 0, keep = 0, source } = message
+				if (!Number.isInteger(replace) || !Number.isInteger(keep) || replace < 0 || keep < 0 ||
+					replace + keep > connectionTranscriptCount || ((result.text || result.missing) && typeof source !== "string")) {
+					throw new ApiError(502)
+				}
+				connectionTranscriptCount += (source ? 1 : 0) - replace
+			}
 			if (!run.language.startsWith("zh-") || result.source || result.missing || message.replace || message.keep) {
-				updateLiveCaptions(liveLines, result, message, run.language)
+				const caption = updateLiveCaptions(liveLines, result, message, run.language)
+				if (run.transcript) recordSpeech(run.transcript, caption, message)
 				line = earlier = undefined
 				return
 			}
@@ -918,15 +1039,18 @@ async function sendCaptions(run) {
 		while (isCapturing(run) && run.queue.length) {
 			const { audio, target, at } = run.queue.shift()
 			const { language } = target
-			const context = run.target === target ? recent(target.history) : []
+			const lines = language === "en" && run.session.transcript
+			const context = !lines && run.target === target ? recent(target.history) : []
 			const result = await post(`/api/captions?lang=${encodeURIComponent(language)}`, {
-				token: run.session.token, signal: run.controller.signal, audio, context, speech: run.speech,
+				token: run.session.token, signal: run.controller.signal, audio, speech: run.speech,
+				context, earlierSpeech: lines ? excerpts(lines) : undefined,
 			})
 			if (!isCapturing(run)) return
 			const caption = translation(result, run.speech)
 			if (!caption.text && !caption.missing) continue
-			insertCaption(caption, language)
-			if (caption.text && !caption.missing && language === "en" && run.target === target) {
+			const displayed = insertCaption(caption, language)
+			if (lines && result.source) recordSpeech(lines, displayed, result)
+			else if (caption.text && !caption.missing && language === "en" && run.target === target) {
 				target.history = recent([...context, exchange(caption.text, at)])
 			}
 		}
@@ -974,6 +1098,7 @@ async function beginCapture(current) {
 		session: current, controller: new AbortController(), queue: [],
 		sending: null, handle: null, phase: "starting",
 		mode: captionMode.value, language: captionLanguage.value,
+		transcript: captionMode.value === "live" && captionLanguage.value === "en" ? current.transcript : undefined,
 		speech: captionMode.value !== "realtime" && malaysian.checked ? current.speech : undefined,
 	}
 	current.capture = run

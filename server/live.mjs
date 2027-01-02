@@ -1,5 +1,5 @@
 import { Converter } from "opencc-js"
-import { exchange, recent } from "../site/caption-context.mjs"
+import { exchange, excerpts, recent } from "../site/caption-context.mjs"
 import { providerFailure, translate } from "./caption.mjs"
 import { liveCorrections } from "./hwmr.mjs"
 
@@ -233,7 +233,7 @@ function revision(sent, transcript, joinSegment, lang) {
 	return { tail, change: { source, context, at, item, replace, keep: sent.slice(end) } }
 }
 
-export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr, speech, handoff } = {}) {
+export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr, speech, handoff, earlierSpeech } = {}) {
 	const convert = chinese[lang]
 	const english = lang === "en"
 	const correct = liveCorrections(hwmr, lang, convert)
@@ -244,7 +244,7 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr, 
 	let next = 0
 	let started = false
 	let appendPunctuation = false
-	let history = []
+	let history = earlierSpeech ?? []
 	let rawTail = ""
 	let shownTail = []
 	let translation
@@ -260,6 +260,12 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr, 
 	let last
 	let correction
 	signal.addEventListener("abort", () => clearTimeout(timer))
+
+	function remember(entries, entry) {
+		if (!entry) return entries
+		const next = [...entries, entry]
+		return earlierSpeech ? next.slice(-externalRequestLimit) : recent(next)
+	}
 
 	function beforeRequest() {
 		if (interrupted) throw new Error()
@@ -405,21 +411,22 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr, 
 				next = Date.now() + 2000
 				translation = AbortSignal.any([signal, request.signal, AbortSignal.timeout(12_000)])
 				const source = phrase.trim()
-				const context = recent(change?.context ?? history)
+				const context = change?.context ?? history
 				result = /[\p{L}\p{N}]/u.test(source) ? await translate(source, lang, key, {
 					signal: translation, live: true, terms: hints?.forPhrase(chinese["zh-Hans"](source)),
-					context, speech, beforeRequest: handoff ? beforeRequest : undefined,
+					...(earlierSpeech ? { earlierSpeech: excerpts(context, source) } : { context: recent(context) }),
+					speech, beforeRequest: handoff ? beforeRequest : undefined,
 				}) : { text: "" }
 				text = result.text
 				if (request.signal.aborted || signal.aborted) return
 				if (!text && !result.missing && change?.joining) return
 				if (english) {
-					record.exchange = text ? exchange(text, record.at, source) : undefined
+					record.exchange = earlierSpeech ? result.source : text ? exchange(text, record.at, source) : undefined
 					last = record
-					history = recent([...context, record.exchange])
+					history = remember(context, record.exchange)
 					for (const kept of change?.keep ?? []) {
 						kept.context = history
-						history = recent([...history, kept.exchange])
+						history = remember(history, kept.exchange)
 						last = kept
 					}
 				}

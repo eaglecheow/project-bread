@@ -12,10 +12,11 @@ const key = "fake-provider-key"
 const audio = wav()
 const speechHeader = speech => ({ "X-Bread-Speech": encodeURIComponent(JSON.stringify(speech)) })
 
-async function withContext(context, clip = audio) {
+async function withContext(context, clip = audio, sources = []) {
 	const form = new FormData()
 	form.set("audio", new Blob([clip], { type: "audio/wav" }), "meeting.wav")
 	for (const text of context) form.append("context", text)
+	for (const source of sources) form.append("earlierSpeech", source)
 	const response = new Response(form)
 	return { body: await response.arrayBuffer(), headers: { "Content-Type": response.headers.get("Content-Type") } }
 }
@@ -485,4 +486,27 @@ test("code creation and repeated guesses are bounded even with parallel requests
 	await advanceTo(start + hour)
 	await join(codes[0].code)
 	await issue(token)
+})
+
+test("Standard validates source excerpts separately and returns recognized speech from the first clip", async t => {
+	const { post, member, requests } = service(t, {}, async request => {
+		if (request.url.endsWith("/audio/transcriptions")) {
+			await request.arrayBuffer()
+			return Response.json({ text: "早安。" })
+		}
+		await request.json()
+		return Response.json({ choices: [{ message: { content: "Good morning." } }] })
+	})
+	const { token } = await member()
+	for (const values of [["{"], ["null"], ["[]", "[]"], [new Blob(["[]"])], ['[""]'], [JSON.stringify(Array(7).fill("Hi"))]]) {
+		await post("captions?lang=en", { token, ...await withContext([], audio, values), status: 400 })
+	}
+	await post("captions?lang=en", { token, ...await withContext(["Wrong"], audio, ["[]"]), status: 400 })
+	assert.equal(requests.length, 0)
+	for (const lines of [[], Array(6).fill("🧑".repeat(160))]) {
+		const payload = await withContext([], wav(128_000), [JSON.stringify(lines)])
+		await post("captions?lang=ms", { token, ...payload, status: 415 })
+		assert.deepEqual(await post("captions?lang=en", { token, ...payload }), { text: "Good morning.", source: "早安。" })
+	}
+	assert.equal(requests.length, 4)
 })
