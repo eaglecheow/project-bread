@@ -1,4 +1,5 @@
 import { startMicrophone } from "./microphone.mjs"
+import { openStream } from "./stream.mjs"
 import { exchange, recent } from "./caption-context.mjs"
 import { glossaryProblem, glossarySourceKey, maxGlossaryPairs, realtimeCorrections } from "./glossary.mjs"
 import { hwmrGlossary } from "./hwmr.mjs"
@@ -818,7 +819,7 @@ function updateLiveCaptions(lines, result, { replace = 0, keep = 0 }, language) 
 	if (follow) captionScroll.scrollTop = captionScroll.scrollHeight
 }
 
-function appendDelta(line, text, language, correction) {
+function appendDelta(line, text, language, correction, earlier) {
 	const previous = line?.textContent ?? ""
 	const follow = followsCaptions()
 	const { from, to } = correction ?? {}
@@ -826,7 +827,6 @@ function appendDelta(line, text, language, correction) {
 		if (previous.endsWith(from)) {
 			line.firstChild.replaceData(previous.length - from.length, from.length, to)
 		} else if (language.startsWith("zh-") && from.endsWith(previous)) {
-			const earlier = line.previousElementSibling
 			const prefix = from.slice(0, from.length - previous.length)
 			if (earlier?.lang === language && earlier.textContent.endsWith(prefix)) {
 				earlier.firstChild.deleteData(earlier.textContent.length - prefix.length, prefix.length)
@@ -856,69 +856,61 @@ function updateCorrections(drafts, { lines, stable }, language) {
 	return drafts.slice(stable)
 }
 
-function connectStream(run) {
-	run.phase = "connecting"
-	setMicPhase(run.phase)
-	const { signal } = run.controller
-	const url = new URL("/api/stream", apiOrigin)
-	url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
-	const fail = () => endCapture(run, "streamError")
-	try {
-		run.socket = new WebSocket(url)
-	} catch {
-		return fail()
-	}
-	const { socket } = run
-	const timer = setTimeout(fail, 18_000)
+function streamReceiver(run) {
 	const correct = run.mode === "realtime" && realtimeCorrections(run.session.glossary, run.language)
 	const liveLines = []
 	let drafts = []
 	let line
-	return new Promise(resolve => {
-		signal.addEventListener("abort", () => {
-			clearTimeout(timer)
-			socket.close()
-			resolve()
-		}, { once: true })
-		socket.onclose = socket.onerror = fail
-		socket.onopen = () => {
-			if (!isCapturing(run)) return
-			socket.send(JSON.stringify({ token: run.session.token, mode: run.mode, lang: run.language, speech: run.speech }))
-		}
-		socket.onmessage = ({ data }) => {
-			if (!isCapturing(run)) return
-			try {
-				const message = JSON.parse(data)
-				const { type, text, error, correction } = message
-				if (type === "ready" && run.phase === "connecting") {
-					clearTimeout(timer)
-					return resolve()
-				}
-				if (type === "done" && run.phase === "finishing") return endCapture(run)
-				if (type === "error") {
-					if (error === "unauthorized") return closeSession("join", "meetingExpired")
-					if (error === "rate_limited") return endCapture(run, "throttledLater")
-					if (error === "duration") return endCapture(run, "streamDuration")
-					if (error === "backlog") return endCapture(run, "backlog")
-					return fail()
-				}
-				if (typeof text !== "string") return fail()
-				if (type === "caption") {
-					const result = translation(message, run.speech)
-					if (run.language.startsWith("zh-") && !result.source && !result.missing && !message.replace && !message.keep) {
-						line = appendDelta(line, text, run.language)
-					} else {
-						updateLiveCaptions(liveLines, result, message, run.language)
-						line = undefined
-					}
-				} else if (type === "delta" && correct) drafts = updateCorrections(drafts, correct(text), run.language)
-				else if (type === "delta") line = appendDelta(line, text, run.language, correction)
-				else fail()
-			} catch {
-				fail()
+	let earlier
+	return message => {
+		const { type, text, correction } = message
+		if (type === "caption") {
+			const result = translation(message, run.speech)
+			if (!run.language.startsWith("zh-") || result.source || result.missing || message.replace || message.keep) {
+				updateLiveCaptions(liveLines, result, message, run.language)
+				line = earlier = undefined
+				return
 			}
+		} else if (type !== "delta") throw new ApiError(502)
+		else if (correct) {
+			drafts = updateCorrections(drafts, correct(text), run.language)
+			return
 		}
+		const previous = line
+		line = appendDelta(line, text, run.language, correction, earlier)
+		if (line !== previous) earlier = previous
+	}
+}
+
+function connectStream(run) {
+	run.phase = "connecting"
+	setMicPhase(run.phase)
+	const url = new URL("/api/stream", apiOrigin)
+	url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
+	run.stream = openStream(url, run, {
+		active: () => isCapturing(run),
+		receiver: () => streamReceiver(run),
+		status(key) {
+			const reconnecting = key === "streamReconnecting"
+			const micStatus = byId("mic-status")
+			micStatus.dataset.phase = reconnecting ? "connecting" : run.phase
+			const copy = reconnecting ? key : run.phase
+			if (micStatus.dataset.copy !== copy) setCopy(micStatus, copy)
+			const error = byId("meeting-error")
+			const note = reconnecting ? "" : key
+			if (error.dataset.copy !== note) setCopy(error, note)
+		},
+		finish(error) {
+			if (error === "unavailable" && run.phase === "finishing") return endCapture(run, "streamIncomplete")
+			if (error === "unauthorized") return closeSession("join", "meetingExpired")
+			if (error === "rate_limited") return endCapture(run, "throttledLater")
+			if (error === "provider_error") return endCapture(run, "captionService")
+			if (error === "duration") return endCapture(run, "streamDuration")
+			if (error === "backlog") return endCapture(run, "backlog")
+			endCapture(run, error ? "streamError" : "")
+		},
 	})
+	return run.stream.ready
 }
 
 async function sendCaptions(run) {
@@ -949,11 +941,7 @@ async function sendCaptions(run) {
 
 function queueAudio(run, audio) {
 	if (!isCapturing(run)) return
-	if (run.socket) {
-		if (run.socket.bufferedAmount > 96_000) return endCapture(run, "backlog")
-		if (run.socket.readyState !== WebSocket.OPEN) return endCapture(run, "streamError")
-		return run.socket.send(audio)
-	}
+	if (run.stream) return run.stream.send(audio)
 	if (run.queue.length >= maxQueuedUploads) {
 		endCapture(run, "backlog")
 		return
@@ -1019,12 +1007,7 @@ async function finishCapture(run) {
 	try {
 		await run.handle.stop()
 		if (!isCapturing(run)) return
-		if (run.socket) {
-			const timer = setTimeout(() => endCapture(run, "streamError"), 14_000)
-			run.controller.signal.addEventListener("abort", () => clearTimeout(timer), { once: true })
-			run.socket.send("stop")
-			return
-		}
+		if (run.stream) return run.stream.stop()
 		await run.sending
 		endCapture(run)
 	} catch (error) {
@@ -1042,7 +1025,9 @@ byId("mic-button").addEventListener("click", () => {
 })
 
 window.addEventListener("offline", () => {
-	if (session?.capture) endCapture(session.capture, "captionNetwork")
+	const run = session?.capture
+	if (run?.mode === "live" && run.stream) run.stream.offline()
+	else if (run) endCapture(run, "captionNetwork")
 })
 window.addEventListener("pagehide", () => closeSession("join", "", false))
 document.addEventListener("visibilitychange", () => {
