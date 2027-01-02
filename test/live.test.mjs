@@ -910,6 +910,94 @@ test("Live sends a complete amount and leaves later speech for the next translat
 
 const malaysian = { profile: "zh-MY", terms: [] }
 
+for (const [lang, start, continuation] of [
+	["zh-Hans", "不要给我", "知道"], ["en", "明天不用", "等我"], ["zh-Hans", "还没来得及", "通知"],
+	["en", "我唔好", "预他"], ["en", "tak perlu", " datang"], ["zh-Hans", "belum lagi", " sampai"],
+	["en", "十二令吉", "五十仙"], ["zh-Hans", "180k", " 令吉"], ["en", "SGD", " 40"],
+	["zh-Hans", "12 ringgit", " 50 sen"], ["en", "两百多", " 块"], ["zh-Hans", "两千多", " 令吉"],
+	["en", "你不要跟他", "说"], ["zh-Hans", "也不必", "过来"], ["en", "jangan bagi", " tahu"],
+	["en", "他没有跟", "护士讲"], ["zh-Hans", "不可以給", "他知道"], ["en", "你哋咪", "走住"],
+	["en", "暫時不能夠", "確認"], ["en", "门票 RM 12", " per person"], ["en", "预算十多", "千令吉"],
+	["en", "阿嫲话唔想", "揸车"], ["en", "老板讲他没有", "confirm 过"],
+	["en", "车票 SGD 20", " - SGD 40"], ["en", "一碗面 13 ringgit", " and 40 sen"],
+	["en", "费用 $20", " - $40"], ["en", "收费 RM 8", " hingga RM 12"],
+	["zh-Hans", "Jumlah 7 ringgit", " dan 20 sen"],
+]) {
+	test("Malaysian Mandarin to " + lang + " keeps together " + start + continuation, async t => {
+		const { delta, calls, advance, messages } = stream(t, lang, undefined, undefined, malaysian)
+		const source = start + continuation + "。"
+		delta(start)
+		await advance(875)
+		assert.deepEqual(calls, [])
+		delta(continuation + "。明天再说。")
+		await advance(0)
+		assert.deepEqual(calls, [source])
+		assert.equal(messages[0].source, source)
+		await advance(1999)
+		assert.deepEqual(calls, [source])
+		await advance(1)
+		assert.deepEqual(calls, [source, "明天再说。"])
+	})
+}
+
+for (const [text, speech] of [
+	["他说没有", malaysian], ["我给他", malaysian], ["他不用了", malaysian],
+	["去吃饭好唔好", malaysian], ["你明天用不用", malaysian],
+	["这是我的猫咪", malaysian], ["他在等妈咪", malaysian], ["我明天可以给", malaysian],
+	["你想唔想", malaysian], ["你有没有", malaysian],
+	["他说有两个人", malaysian], ["下午 3:30 pm", malaysian], ["路程有 180km", malaysian],
+	["不要给我"], ["还差 180k"], ["付了十二令吉"],
+]) {
+	test("English Live sends " + text + " at the ordinary pause" + (speech ? " with the profile" : ""), async t => {
+		const { delta, calls, advance } = stream(t, "en", undefined, undefined, speech)
+		delta(text)
+		await advance(799)
+		assert.deepEqual(calls, [])
+		await advance(1)
+		assert.deepEqual(calls, [text])
+	})
+}
+
+test("a ringgit and sen amount keeps the original hold deadline across packets", t => {
+	const { delta, tick, phrases } = heldStream(t, { speech: malaysian })
+	delta("要付 12 ringgit")
+	tick(875)
+	delta(" 50")
+	tick(200)
+	delta(" s")
+	tick(200)
+	delta("en")
+	assert.deepEqual(phrases, [])
+	tick(25)
+	assert.deepEqual(phrases, ["要付 12 ringgit 50 sen"])
+})
+
+test("Live waits for a split conjunction and minor currency unit within the original deadline", t => {
+	const { delta, tick, phrases } = heldStream(t, { speech: malaysian })
+	delta("8 ringgit")
+	tick(875)
+	for (const packet of [" an", "d", " 30", " s", "en"]) {
+		delta(packet)
+		tick(80)
+		assert.deepEqual(phrases, [])
+	}
+	tick(25)
+	assert.deepEqual(phrases, ["8 ringgit and 30 sen"])
+})
+
+test("a held ringgit amount leaves the following time for the next translation", async t => {
+	const { delta, calls, advance } = stream(t, "en", undefined, undefined, malaysian)
+	delta("要付十二")
+	await advance(875)
+	delta("令吉")
+	assert.deepEqual(calls, [])
+	delta("五分钟后再走。")
+	await advance(0)
+	assert.deepEqual(calls, ["要付十二令吉"])
+	await advance(2000)
+	assert.deepEqual(calls, ["要付十二令吉", "五分钟后再走。"])
+})
+
 test("a profiled Live correction includes its source and keeps the later caption", async t => {
 	const { delta, complete, advance, messages } = stream(t, "en", undefined, undefined, malaysian)
 	const draft = "RM 12.50 was due."

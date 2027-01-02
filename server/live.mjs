@@ -34,6 +34,12 @@ const numerals = /^[\p{Nd}〇零一二两兩三四五六七八九十百千万萬
 const numberJoin = /^(?:(?:[.,:：，．到至点點~～–—-]|分之)\s*)?(?:(?:RM|MYR|[$¥￥])\s*)?/i
 const unfinishedAmount = /(?:[巴令美公个個点點]|(?<=\p{Nd})[.,:：．]|[个個]?小|分之?|[到至~～–—-]\s*(?:RM?|M(?:YR?)?|[$¥￥])?)$/iu
 const unit = /^(?:巴仙|令吉|[块塊][钱錢]?|美[元金]|[个個]?小[时時]|分[钟鐘]?|[点點][半钟鐘]|[个個][月人]?|公[斤里]|[元仙岁歲年月日天人米%％])/
+const localAmountEnd = /(?:[块塊]|令吉|ringgit)$/i
+const localMagnitudeEnd = /(?:[多余餘]|(?<=\p{Nd})[km])$/iu
+const localMagnitude = /^(?:[多余餘](?:\s*[百千万萬亿億])?|[km]\b)/i
+const localRange = /^(?:[到至~～–—-]|to\b|hingga\b)\s*(?:SGD|MYR|RM|[$¥￥])?\s*/i
+const ringgitUnit = /^(?:令吉|ringgit\b)/i
+const senUnit = /^(?:仙|sen\b|se?$)/i
 const unitWords = [
 	"ringgit", "sen", "kg", "km", "am", "pm", "percent", "peratus",
 	"min", "mins", "minute", "minutes", "hr", "hrs", "hour", "hours",
@@ -44,14 +50,21 @@ const mandarinWords = new Intl.Segmenter("zh", { granularity: "word" })
 function openBoundary(text, due, speech) {
 	const end = text.trimEnd()
 	if (/\p{Nd}[:：]\p{Nd}{2}\.$/u.test(end)) return
-	const amount = (speech && /[块塊]$/.test(end) ? end.slice(0, -1) : end.replace(unfinishedAmount, "")).trimEnd()
-	if (numerals.test(amount.at(-1) ?? "") || /(?:\b(?:RM|MYR)|[$¥￥])$/i.test(amount)) {
+	let amount = end.replace(unfinishedAmount, "").trimEnd()
+	if (speech) amount = amount.replace(localAmountEnd, "").trimEnd().replace(localMagnitudeEnd, "").trimEnd()
+	if (numerals.test(amount.at(-1) ?? "") || /(?:\b(?:RM|MYR)|[$¥￥])$/i.test(amount) || (speech && /\bSGD$/i.test(amount))) {
 		return { kind: "number", prefix: amount, due }
 	}
-	const negative = /(?:[不没沒别別]|(?:不|[没沒]有?)(?:想|要|能|会|會|敢|肯|可以|愿意|願意|是))\s*$/u
-	const needsObject = /(?:不|[没沒]有?)(?:(?:想|要)\p{Script=Han}|(?:能|是|可以)[说說讲講])\s*$/u
-	const mixedNegative = /(?:[还還][没沒]有|唔(?:使|係)?|冇|\b(?:bo|tak(?:\s+payah)?|tidak|jangan|belum|bukan|not|cannot|[a-z]+n['’]t))\s*$/iu
-	if (negative.test(text) || needsObject.test(text) || (speech && mixedNegative.test(text))) {
+	const negative = /(?:[不没沒别別]|(?:不|[没沒]有?)(?:想|要|能|会|會|敢|肯|可以|愿意|願意|是))$/u
+	const needsObject = /(?:不|[没沒]有?)(?:(?:想|要)\p{Script=Han}|(?:能|是|可以)[说說讲講])$/u
+	const localNegative = /(?:不[用必]|不能[够夠]|[还還][没沒]有|[没沒]有?[来來]得及|唔(?:使|係|好|要|想|[会會]|可以)?|冇|你哋?咪)$/u
+	const subjectNegative = /[我你您他她它佢](?:[们們]|哋)?[没沒]有$/u
+	const needsComplement = /(?:(?:不|[没沒]有?|唔)(?:想|要|能|可以|用|必|使|好)?|[别別])[给給让讓叫跟同帮幫](?:[我你您他她它佢](?:[们們]|哋)?)?$/u
+	const mixedNegative = /\b(?:bo|(?:tak|tidak)(?:\s+(?:payah|perlu|boleh|nak|mahu|bagi))?|jangan(?:\s+bagi)?|belum(?:\s+lagi)?|bukan|not|cannot|[a-z]+n['’]t)$/iu
+	const repeatedQuestion = /(\p{Script=Han})[不唔]\1$/u
+	if (negative.test(end) || needsObject.test(end) ||
+		(speech && ((localNegative.test(end) && !repeatedQuestion.test(end)) || subjectNegative.test(end) ||
+			needsComplement.test(end) || mixedNegative.test(end)))) {
 		return { kind: "clause", prefix: text, due }
 	}
 }
@@ -66,12 +79,27 @@ function boundaryEnd(text, held, speech) {
 	if (held.kind === "clause") return clauseEnd(text, tail)
 	let rest = tail.trimStart()
 	while (rest) {
-		const amount = rest.replace(numberJoin, "")
+		const range = speech && localRange.exec(rest)
+		const amount = range ? rest.slice(range[0].length) : rest.replace(numberJoin, "")
+		if (range && /^(?:SG?|MY?|R)?$/i.test(amount)) return
 		const digits = numerals.exec(amount)
 		if (!digits) break
 		rest = amount.slice(digits[0].length).trimStart()
 	}
-	if (speech && /^[块塊]/.test(rest)) return clauseEnd(text, rest)
+	if (speech) {
+		rest = rest.replace(localMagnitude, "").trimStart()
+		if (/^(?:[块塊]|per\b)/i.test(rest)) return clauseEnd(text, rest)
+		const major = ringgitUnit.exec(rest)
+		if (major) {
+			const remainder = rest.slice(major[0].length).trimStart().replace(/^(?:and|dan)\b\s*/i, "")
+			if (!remainder || /^(?:an?|da?)$/i.test(remainder)) return
+			const cents = numerals.exec(remainder)
+			if (cents) {
+				const afterCents = remainder.slice(cents[0].length).trimStart()
+				if (!afterCents || senUnit.test(afterCents)) rest = afterCents
+			}
+		}
+	}
 	if (!rest.trimEnd().replace(unfinishedAmount, "") || /^[.,:：．]$/.test(rest)) return
 	const latin = /^[a-z]+\b/i.exec(rest)?.[0].toLowerCase()
 	if (latin?.length === rest.length && unitWords.some(word => word.startsWith(latin))) return
