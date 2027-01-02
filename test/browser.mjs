@@ -1585,6 +1585,8 @@ test("Live withdraws a correction with its evidence, respects draft and saved ed
 	send({ source: "指的是读经。", text: "Reading evidence.", revision: { ...revision, source: `${unique} 交通` } })
 	await page.getByText("Reading evidence.", { exact: true }).waitFor()
 	assert.equal(await lines.nth(-2).textContent(), "Third fellowship.")
+	await button(page, "Updated · Undo").click()
+	assert.equal(await lines.nth(-2).textContent(), "Third traffic.")
 	await button(page, "Stop microphone").click()
 	await button(page, "Start microphone").waitFor()
 	await page.getByLabel("Use meeting transcript").uncheck()

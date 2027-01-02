@@ -636,11 +636,18 @@ function recordSpeech(lines, caption, { source, revision, replace = 0, keep = 0 
 	}
 	if (!caption || !source) return
 	transcriptCaptions.set(caption, source)
-	if (!revision?.source || revision.source === source) return
-	const index = lines.indexOf(revision.source)
-	if (index < 0 || index >= lines.length - keep - 1 || lines.lastIndexOf(revision.source) !== index) return
+	if (typeof revision?.source !== "string") return
+	const excerpt = revision.source.trim()
+	if (!excerpt) return
+	let matchedSource
+	for (const [index, line] of lines.entries()) {
+		if (excerpts([line])[0]?.trim() !== excerpt) continue
+		if (matchedSource || index >= lines.length - keep - 1) return
+		matchedSource = line
+	}
+	if (!matchedSource) return
 	for (const [target, speech] of transcriptCaptions) {
-		if (speech === revision.source) reviseCaption(target, revision, caption)
+		if (speech === matchedSource) reviseCaption(target, revision, caption)
 	}
 }
 
