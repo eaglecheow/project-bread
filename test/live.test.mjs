@@ -9,7 +9,7 @@ function latinCaption(text) {
 	return /\p{Script=Han}/u.test(text) ? "Caption " + Buffer.from(text).toString("base64url") : text
 }
 
-function stream(t, lang, response, hwmr, speech) {
+function stream(t, lang, response, hwmr, speech, handoff) {
 	t.mock.timers.enable({ apis: ["Date", "setTimeout"] })
 	const calls = []
 	const requests = []
@@ -29,7 +29,7 @@ function stream(t, lang, response, hwmr, speech) {
 	const receive = liveTranslation(lang, "test", controller.signal, message => messages.push(message), error => {
 		messages.push(error ?? "done")
 		controller.abort()
-	}, { hwmr, hints: liveHints(hwmr), speech })
+	}, { hwmr, hints: liveHints(hwmr), speech, handoff })
 	return {
 		calls, messages, requests, controller,
 		tick: ms => t.mock.timers.tick(ms),
@@ -42,6 +42,23 @@ function stream(t, lang, response, hwmr, speech) {
 		},
 	}
 }
+
+test("Live counts retries and leaves room for the final translation before a handoff", async t => {
+	const { delta, advance, calls, messages, stop } = stream(t, "en", "Caption: invalid", undefined, undefined, true)
+	let transcript = ""
+	for (let i = 0; i < 25 && !messages.some(message => message.type === "handoff"); i++) {
+		transcript += "New words. "
+		delta("New words. ")
+		await advance(2200)
+	}
+	assert.ok(1 + calls.length < 50, `spent ${1 + calls.length} external requests before handoff`)
+	assert.equal(messages.filter(message => message.type === "handoff").length, 1)
+	stop(transcript + "The last words.")
+	await advance(0)
+	assert.equal(calls.at(-1), "The last words.")
+	assert.ok(1 + calls.length < 50)
+	assert.equal(messages.at(-1), "done")
+})
 
 test("English translates through a substantial break and keeps the raw tail for correction", async t => {
 	const { delta, stop, advance, calls, messages } = stream(t, "en")
@@ -266,20 +283,25 @@ test("English uses two recent exchanges as context and keeps speech out of the i
 	assert.equal(requests[4].messages.length, 2)
 })
 
-test("English discards an empty answer and fails closed if the model returns malformed text", async t => {
+test("English skips empty answers and keeps malformed replies out of captions and context", async t => {
 	const { delta, advance, messages } = stream(t, "en")
-	const replies = ['{"text":"First"}', '{"text":" "}', "Unexpected provider commentary"]
+	const replies = ['{"text":"First"}', '{"text":" "}', "Unexpected provider commentary", "{}", '{"text":"Fourth"}']
 	const contexts = []
 	t.mock.method(globalThis, "fetch", async (_, { body }) => {
-		contexts.push(JSON.parse(body).messages.length)
+		contexts.push(JSON.parse(body).messages.slice(1, -1).map(message => message.content))
 		return Response.json({ choices: [{ message: { content: replies.shift() } }] })
 	})
-	for (const word of ["First.", "Second.", "Third."]) {
+	for (const word of ["First.", "Second.", "Third.", "Fourth."]) {
 		delta(word)
 		await advance(2000)
 	}
-	assert.deepEqual(contexts, [2, 4, 4])
-	assert.deepEqual(messages, [{ type: "caption", text: "First" }, "unavailable"])
+	const first = ["First.", '{"text":"First"}']
+	assert.deepEqual(contexts, [[], first, first, first, first])
+	assert.deepEqual(messages, [
+		{ type: "caption", text: "First" },
+		{ type: "caption", text: "", missing: true },
+		{ type: "caption", text: "Fourth" },
+	])
 })
 
 test("a segment break keeps distinct numbers apart without splitting one number across deltas", async t => {
@@ -887,6 +909,94 @@ test("Live sends a complete amount and leaves later speech for the next translat
 })
 
 const malaysian = { profile: "zh-MY", terms: [] }
+
+for (const [lang, start, continuation] of [
+	["zh-Hans", "不要给我", "知道"], ["en", "明天不用", "等我"], ["zh-Hans", "还没来得及", "通知"],
+	["en", "我唔好", "预他"], ["en", "tak perlu", " datang"], ["zh-Hans", "belum lagi", " sampai"],
+	["en", "十二令吉", "五十仙"], ["zh-Hans", "180k", " 令吉"], ["en", "SGD", " 40"],
+	["zh-Hans", "12 ringgit", " 50 sen"], ["en", "两百多", " 块"], ["zh-Hans", "两千多", " 令吉"],
+	["en", "你不要跟他", "说"], ["zh-Hans", "也不必", "过来"], ["en", "jangan bagi", " tahu"],
+	["en", "他没有跟", "护士讲"], ["zh-Hans", "不可以給", "他知道"], ["en", "你哋咪", "走住"],
+	["en", "暫時不能夠", "確認"], ["en", "门票 RM 12", " per person"], ["en", "预算十多", "千令吉"],
+	["en", "阿嫲话唔想", "揸车"], ["en", "老板讲他没有", "confirm 过"],
+	["en", "车票 SGD 20", " - SGD 40"], ["en", "一碗面 13 ringgit", " and 40 sen"],
+	["en", "费用 $20", " - $40"], ["en", "收费 RM 8", " hingga RM 12"],
+	["zh-Hans", "Jumlah 7 ringgit", " dan 20 sen"],
+]) {
+	test("Malaysian Mandarin to " + lang + " keeps together " + start + continuation, async t => {
+		const { delta, calls, advance, messages } = stream(t, lang, undefined, undefined, malaysian)
+		const source = start + continuation + "。"
+		delta(start)
+		await advance(875)
+		assert.deepEqual(calls, [])
+		delta(continuation + "。明天再说。")
+		await advance(0)
+		assert.deepEqual(calls, [source])
+		assert.equal(messages[0].source, source)
+		await advance(1999)
+		assert.deepEqual(calls, [source])
+		await advance(1)
+		assert.deepEqual(calls, [source, "明天再说。"])
+	})
+}
+
+for (const [text, speech] of [
+	["他说没有", malaysian], ["我给他", malaysian], ["他不用了", malaysian],
+	["去吃饭好唔好", malaysian], ["你明天用不用", malaysian],
+	["这是我的猫咪", malaysian], ["他在等妈咪", malaysian], ["我明天可以给", malaysian],
+	["你想唔想", malaysian], ["你有没有", malaysian],
+	["他说有两个人", malaysian], ["下午 3:30 pm", malaysian], ["路程有 180km", malaysian],
+	["不要给我"], ["还差 180k"], ["付了十二令吉"],
+]) {
+	test("English Live sends " + text + " at the ordinary pause" + (speech ? " with the profile" : ""), async t => {
+		const { delta, calls, advance } = stream(t, "en", undefined, undefined, speech)
+		delta(text)
+		await advance(799)
+		assert.deepEqual(calls, [])
+		await advance(1)
+		assert.deepEqual(calls, [text])
+	})
+}
+
+test("a ringgit and sen amount keeps the original hold deadline across packets", t => {
+	const { delta, tick, phrases } = heldStream(t, { speech: malaysian })
+	delta("要付 12 ringgit")
+	tick(875)
+	delta(" 50")
+	tick(200)
+	delta(" s")
+	tick(200)
+	delta("en")
+	assert.deepEqual(phrases, [])
+	tick(25)
+	assert.deepEqual(phrases, ["要付 12 ringgit 50 sen"])
+})
+
+test("Live waits for a split conjunction and minor currency unit within the original deadline", t => {
+	const { delta, tick, phrases } = heldStream(t, { speech: malaysian })
+	delta("8 ringgit")
+	tick(875)
+	for (const packet of [" an", "d", " 30", " s", "en"]) {
+		delta(packet)
+		tick(80)
+		assert.deepEqual(phrases, [])
+	}
+	tick(25)
+	assert.deepEqual(phrases, ["8 ringgit and 30 sen"])
+})
+
+test("a held ringgit amount leaves the following time for the next translation", async t => {
+	const { delta, calls, advance } = stream(t, "en", undefined, undefined, malaysian)
+	delta("要付十二")
+	await advance(875)
+	delta("令吉")
+	assert.deepEqual(calls, [])
+	delta("五分钟后再走。")
+	await advance(0)
+	assert.deepEqual(calls, ["要付十二令吉"])
+	await advance(2000)
+	assert.deepEqual(calls, ["要付十二令吉", "五分钟后再走。"])
+})
 
 test("a profiled Live correction includes its source and keeps the later caption", async t => {
 	const { delta, complete, advance, messages } = stream(t, "en", undefined, undefined, malaysian)

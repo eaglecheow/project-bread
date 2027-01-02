@@ -657,6 +657,129 @@ test("Live corrections edit only visible lines from this microphone run", async 
 	assert.deepEqual(openings.map(message => message.speech), [undefined, undefined, { profile: "zh-MY", terms: [] }])
 })
 
+test("Live keeps one microphone and edited lines across a handoff and a transient outage", { timeout: 30_000 }, async t => {
+	const url = await serve(t)
+	const browser = await launchBrowser(t)
+	const page = await open(browser, url, 390)
+	const serverTime = Date.now()
+	await page.route("**/api/join", route => route.fulfill({
+		json: { token: "test", serverTime, expiresAt: serverTime + 60_000 },
+	}))
+	const openings = []
+	const resume = Promise.withResolvers()
+	const replacement = Promise.withResolvers()
+	let connections = 0
+	let send
+	await page.routeWebSocket("**/api/stream", socket => {
+		const number = ++connections
+		let received = false
+		const emit = message => socket.send(JSON.stringify(message))
+		send = emit
+		socket.onMessage(data => {
+			if (data === "stop") {
+				if (number === 3) emit({ type: "caption", text: "Final words" })
+				return emit({ type: "done" })
+			}
+			if (typeof data === "string") {
+				openings.push(JSON.parse(data))
+				if (number < 3) emit({ type: "ready" })
+				if (number === 3) void resume.promise.then(() => emit({ type: "ready" }))
+				if (number === 4) replacement.resolve()
+			} else if (!received) {
+				received = true
+				if (number === 2) emit({ type: "caption", text: "", replace: 2 })
+				emit({ type: "caption", text: "Line " + number, source: "今天开会。" })
+			}
+		})
+	})
+	await joinMeeting(page, "ABC123")
+	await page.getByLabel("Caption mode").selectOption("live")
+	await page.getByRole("checkbox", { name: "Malaysian Mandarin" }).check()
+	await button(page, "Start microphone").click()
+	await button(page, "Review").click()
+	const review = page.getByRole("dialog")
+	await review.getByLabel("Edit caption").fill("My correction")
+	await button(review, "Save").click()
+	send({ type: "caption", text: "Original" })
+	send({ type: "handoff" })
+	await page.getByText("Line 2", { exact: true }).waitFor()
+	assert.equal(await page.locator("#meeting-error").textContent(), "")
+	send({ type: "error", error: "unavailable" })
+	const reconnecting = page.getByText(/Reconnecting to live captions/)
+	await reconnecting.waitFor()
+	resume.resolve()
+	await page.getByText("Line 3", { exact: true }).waitFor()
+	await page.getByText(/Some speech may be missing/).waitFor()
+	assert.deepEqual(await tracks(page), ["live"])
+	assert.deepEqual(await page.getByRole("log").locator("p").allTextContents(),
+		["My correction", "Original", "Line 2", "Line 3"])
+	assert.deepEqual(openings, Array(3).fill({
+		token: "test", mode: "live", lang: "en", speech: { profile: "zh-MY", terms: [] }, handoff: true,
+	}))
+	send({ type: "handoff" })
+	await replacement.promise
+	assert.equal(await reconnecting.count(), 0)
+	await button(page, "Stop microphone").click()
+	await button(page, "Start microphone").waitFor()
+	assert.ok(await page.getByText("Final words", { exact: true }).isVisible())
+	assert.deepEqual(await tracks(page), ["ended"])
+})
+
+test("Live keeps a pending translation while it reopens a disconnected provider", { timeout: 30_000 }, async t => {
+	const prompts = []
+	const reply = Promise.withResolvers()
+	t.after(() => reply.resolve())
+	let disconnect
+	const url = await serve(t, async request => {
+		if (request.method === "POST") {
+			const { messages } = await request.json()
+			const first = messages.at(-1).content === "明天见。"
+			if (first) {
+				disconnect()
+				await reply.promise
+			}
+			const text = first ? "See you tomorrow." : "At nine."
+			return Response.json({ choices: [{ message: { content: JSON.stringify({ text }) } }] })
+		}
+		const [client, socket] = Object.values(new WebSocketPair())
+		socket.accept()
+		const send = event => socket.send(JSON.stringify(event))
+		const prefix = "conversation.item.input_audio_transcription."
+		const transcript = prompts.length ? "九点。" : "明天见。"
+		let started = false
+		socket.addEventListener("message", ({ data }) => {
+			const event = JSON.parse(data)
+			if (event.type === "session.update") {
+				prompts.push(event.session.audio.input.transcription)
+				if (prompts.length === 2) reply.resolve()
+				send({ type: "session.updated" })
+			} else if (event.type === "input_audio_buffer.commit") {
+				send({ type: prefix + "completed", item_id: "1", transcript })
+			} else if (!started && event.type === "input_audio_buffer.append") {
+				started = true
+				disconnect = () => socket.close()
+				send({ type: prefix + "delta", item_id: "1", delta: transcript })
+			}
+		})
+		return new Upgrade(null, { status: 101, webSocket: client })
+	})
+	const page = await open(await launchBrowser(t), url, 320)
+	await joinMeeting(page, await createMeeting(page))
+	await page.getByLabel("Caption mode").selectOption("live")
+	await page.getByRole("checkbox", { name: "Malaysian Mandarin" }).check()
+	await button(page, "Start microphone").click()
+	await page.getByText("At nine.", { exact: true }).waitFor()
+	await page.getByText(/Some speech may be missing/).waitFor()
+	assert.deepEqual(await tracks(page), ["live"])
+	await button(page, "Stop microphone").click()
+	await button(page, "Start microphone").waitFor()
+	assert.deepEqual(await tracks(page), ["ended"])
+	assert.deepEqual(await page.getByRole("log").locator("p").allTextContents(), ["See you tomorrow.", "At nine."])
+	assert.equal(prompts.length, 2)
+	assert.deepEqual(prompts[0].languages, ["en", "zh", "ms"])
+	assert.deepEqual(prompts[1], prompts[0])
+})
+
 test("Malaysian Mandarin shares topic words only while enabled and keeps caption edits in one tab", async t => {
 	const terms = ["Pusat Sains", "雪兰莪"]
 	const source = "明天不付 RM 50。"

@@ -1,4 +1,4 @@
-import { LANGUAGES, transcriptionPrompt } from "./caption.mjs"
+import { LANGUAGES, providerFailure, transcriptionPrompt } from "./caption.mjs"
 import { hwmrContext, liveHints } from "./hwmr.mjs"
 import { liveTranslation } from "./live.mjs"
 import { liveInput } from "./live-input.mjs"
@@ -42,6 +42,7 @@ export function streamCaptions(key, authorize) {
 	const [client, socket] = Object.values(new WebSocketPair())
 	const controller = new AbortController()
 	const { signal } = controller
+	const source = new AbortController()
 	let phase = "auth"
 	let provider
 	let protocol
@@ -63,6 +64,7 @@ export function streamCaptions(key, authorize) {
 		clearInterval(budget)
 		clearTimeout(timeout)
 		clearTimeout(deadline)
+		source.abort()
 		controller.abort()
 		provider?.close()
 		if (socket.readyState === WebSocket.OPEN) {
@@ -80,6 +82,17 @@ export function streamCaptions(key, authorize) {
 		timeout = setTimeout(fail, ms)
 	}
 
+	function providerClosed() {
+		if (phase === "translating") return
+		if (phase !== "listening" || socket.readyState !== WebSocket.OPEN || !transcribe?.interrupt()) return fail()
+		phase = "interrupted"
+		source.abort()
+		input = undefined
+		clearInterval(budget)
+		limit(1800)
+		send({ type: "interrupted" })
+	}
+
 	function receiveProvider({ data }) {
 		if (signal.aborted) return
 		try {
@@ -88,6 +101,13 @@ export function streamCaptions(key, authorize) {
 				case "error":
 				case "session.error":
 				case "conversation.item.input_audio_transcription.failed":
+					if (protocol === modes.live) {
+						const { type, code } = event.error ?? {}
+						if (code === "rate_limit_exceeded" || code === "insufficient_quota") return finish("rate_limited")
+						if (["authentication_error", "permission_error", "invalid_request_error"].includes(type)) {
+							return finish("provider_error")
+						}
+					}
 					return fail()
 				case "session.updated":
 					if (phase !== "opening") return
@@ -129,8 +149,9 @@ export function streamCaptions(key, authorize) {
 			return finish("invalid_request")
 		}
 		if (!settings || typeof settings !== "object" || Array.isArray(settings)) return finish("invalid_request")
-		const { mode, lang, token, speech, ...extra } = settings
+		const { mode, lang, token, speech, handoff, ...extra } = settings
 		if (Object.keys(extra).length || (speech === undefined && data.length > 256)) return finish("invalid_request")
+		if (handoff !== undefined && (mode !== "live" || handoff !== true)) return finish("invalid_request")
 		if (speech !== undefined && (mode !== "live" || !validSpeech(speech))) return finish("invalid_request")
 		if (typeof mode !== "string" || !Object.hasOwn(modes, mode)) return finish("invalid_request")
 		protocol = modes[mode]
@@ -150,20 +171,19 @@ export function streamCaptions(key, authorize) {
 			redirect: "manual", signal,
 		})
 		provider = response.webSocket
-		if (!provider) return fail()
+		if (!provider) return finish(protocol === modes.live ? providerFailure(response.status) : "unavailable")
 		provider.accept()
 		if (signal.aborted) return provider.close()
-		provider.addEventListener("message", receiveProvider)
-		provider.addEventListener("error", fail)
-		provider.addEventListener("close", () => {
-			if (phase !== "translating") fail()
-		})
+		const events = { signal: source.signal }
+		provider.addEventListener("message", receiveProvider, events)
+		provider.addEventListener("error", fail, events)
+		provider.addEventListener("close", providerClosed, events)
 		const hints = liveHints(result.hwmr)
 		if (protocol === modes.live) {
-			transcribe = liveTranslation(lang, key, signal, send, finish, { hints, hwmr: result.hwmr, speech })
+			transcribe = liveTranslation(lang, key, signal, send, finish, { hints, hwmr: result.hwmr, speech, handoff })
 			if (lang === "en" || lang === "zh-Hans" || lang === "zh-Hant") {
 				input = liveInput({
-					append, commit, finish, signal,
+					append, commit, finish, signal: source.signal,
 					deliver(event, final) {
 						if (final) phase = "translating"
 						transcribe(event ?? { type: transcriptionCompleted, transcript: "" }, final)
@@ -198,6 +218,7 @@ export function streamCaptions(key, authorize) {
 				await connect(data)
 				return
 			}
+			if (phase === "interrupted") return
 			if (phase !== "listening") return finish("invalid_request")
 			if (data === "stop") {
 				phase = "draining"

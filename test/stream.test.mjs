@@ -23,6 +23,7 @@ async function service(t, respond, bindings = {}, translation) {
 			const content = call.body.response_format ? JSON.stringify({ text }) : text
 			return Response.json({ choices: [{ message: { content } }] })
 		}
+		if (typeof respond === "number") return new Response("Private failure", { status: respond })
 		const [client, socket] = Object.values(new WebSocketPair())
 		socket.accept()
 		socket.addEventListener("message", ({ data }) => {
@@ -87,6 +88,7 @@ test("only a member on the allowed origin can start a supported stream", options
 		{ token: admin.token }, { token: "a".repeat(36) }, { token: null },
 		{ mode: "live" }, { mode: "live", lang: "constructor" }, { mode: "other" },
 		{ lang: "zh-Hant" }, { lang: "zh-Hans" }, { lang: "de" },
+		{ handoff: true }, { mode: "live", lang: "en", handoff: "true" },
 	]) {
 		const { read } = await open(input)
 		assert.equal((await read()).type, "error")
@@ -576,6 +578,26 @@ test("errors stay private and disconnecting shuts down the provider", options, a
 	assert.equal((await second.read()).type, "ready")
 	second.socket.close()
 	await calls[1].closed
+})
+
+test("a refused Live upgrade is terminal and hides the provider response", options, async t => {
+	const { open, calls } = await service(t, 403)
+	const { read } = await open({ mode: "live", lang: "en", handoff: true })
+	assert.deepEqual(await read(), { type: "error", error: "provider_error" })
+	assert.equal(await read(), undefined)
+	assert.equal(calls.length, 1)
+})
+
+test("a second Live socket must fit the same listener's remaining budget", options, async t => {
+	const { open, calls } = await service(t, undefined, { DAILY_CAPTION_LIMIT: 1 })
+	const live = { mode: "live", lang: "en", handoff: true }
+	const first = await open(live)
+	assert.deepEqual(await first.read(), { type: "ready" })
+	const second = await open(live)
+	assert.deepEqual(await second.read(), { type: "error", error: "rate_limited" })
+	assert.equal(calls.length, 1)
+	first.socket.send("stop")
+	assert.deepEqual(await first.read(), { type: "done" })
 })
 
 test("a stream consumes the shared daily budget while open and stops on exhaustion", options, async t => {

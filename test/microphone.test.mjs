@@ -155,51 +155,73 @@ test("Standard cuts at a short pause near six seconds and keeps both sides once"
 	assert.deepEqual(pcm, expected)
 })
 
-test("Malaysian Mandarin cuts at the quietest dip in the last second and flushes the rest once", () => {
-	const signal = index => {
-		const sample = (1 + index % 47) / 8192
-		if (index >= 4.8 * RATE && index < 4.86 * RATE) return 0
-		if (index >= 5.14 * RATE && index < 5.16 * RATE) return 0
-		if (index >= 5.12 * RATE && index < 5.18 * RATE) return 0.007
-		if (index >= 5.66 * RATE && index < 5.72 * RATE) return sample
-		return 0.25 + sample
-	}
-	const standard = capture()
+test("Malaysian Mandarin can send the first clip at a longer pause from 2.5 seconds", () => {
 	const mic = capture(RATE, "bread-pcm", malaysian)
-	for (const input of [standard, mic]) {
-		input.feed(6, signal)
-		assert.equal(input.messages.length, 1)
-		input.flush()
-		input.flush()
-		assert.equal(input.messages.at(-1), "stopped")
+	const standard = capture()
+	for (const input of [mic, standard]) {
+		input.feed(2.36, () => 0.25)
+		input.feed(0.12)
+		assert.equal(input.messages.length, 0)
+		input.feed(0.02)
 	}
-	assert.equal(standard.messages.length, 2)
-	const full = readWav(standard.messages[0])
-	assert.equal(full.length, 6 * RATE)
-	assert.equal(mic.messages.length, 3)
-	const head = readWav(mic.messages[0])
-	const tail = readWav(mic.messages[1])
-	assert.ok(Math.abs(head.length - 5.69 * RATE) <= 0.01 * RATE)
-	assert.deepEqual(head, full.subarray(0, head.length))
-	assert.deepEqual(tail, full.subarray(head.length))
+	assert.equal(standard.messages.length, 0)
+	assert.equal(mic.messages.length, 1)
+	assert.equal(readWav(mic.messages[0]).length, 2.5 * RATE)
+	mic.feed(2.36, () => -0.25)
+	mic.feed(0.14)
+	assert.equal(mic.messages.length, 1)
+	mic.flush()
+	const rest = readWav(mic.messages[1])
+	assert.equal(rest.filter(sample => sample === -8192).length, 2.36 * RATE)
+})
+
+test("the first Malaysian Mandarin clip needs 120 ms of quiet before the last second", () => {
+	const mic = capture(RATE, "bread-pcm", malaysian)
+	mic.feed(3, () => 0.25)
+	mic.feed(0.1)
+	assert.equal(mic.messages.length, 0)
+	mic.feed(0.02)
+	assert.equal(mic.messages.length, 1)
+	assert.equal(readWav(mic.messages[0]).length, 3.12 * RATE)
+})
+
+test("Malaysian Mandarin releases at five seconds when the quiet starts earlier", () => {
+	const mic = capture(RATE, "bread-pcm", malaysian)
+	mic.feed(4.92, () => 0.25)
+	mic.feed(0.06)
+	assert.equal(mic.messages.length, 0)
+	mic.feed(0.02)
+	assert.equal(mic.messages.length, 1)
+	assert.equal(readWav(mic.messages[0]).length, 5 * RATE)
+})
+
+test("Malaysian Mandarin counts only contiguous quiet toward a short pause", () => {
+	const mic = capture(RATE, "bread-pcm", malaysian)
+	mic.feed(5.12, () => 0.25)
+	mic.feed(0.04)
+	mic.feed(0.02, () => 0.009)
+	mic.feed(0.04)
+	assert.equal(mic.messages.length, 0)
+	mic.feed(0.02)
+	assert.equal(mic.messages.length, 1)
+	assert.equal(readWav(mic.messages[0]).length, 5.24 * RATE)
 })
 
 test("successive Malaysian Mandarin cuts preserve continuous audio and fall back at six seconds", () => {
 	const mic = capture(RATE, "bread-pcm", malaysian)
 	const signal = index => {
-		if (index >= 5 * RATE && index < 5.06 * RATE) return 0.01
-		if (index >= 10.52 * RATE && index < 10.54 * RATE) return 0.014
-		if (index >= 10.5 * RATE && index < 10.56 * RATE) return 0.004
-		if (index >= 16 * RATE && index < 16.06 * RATE) return 0.010001
+		if (index >= 5 * RATE && index < 5.06 * RATE) return 0.007
+		if (index >= 10.48 * RATE && index < 10.54 * RATE) return 0.004
+		if (index >= 16 * RATE && index < 16.06 * RATE) return 0.009
 		return 0.25 + (index % 137) / 1024
 	}
 	mic.feed(17, signal)
+	assert.equal(mic.messages.length, 3)
 	mic.flush()
+	mic.flush()
+	assert.equal(mic.messages.at(-1), "stopped")
 	const chunks = mic.messages.slice(0, -1).map(readWav)
-	assert.equal(chunks.length, 4)
-	assert.ok(Math.abs(chunks[0].length - 5.03 * RATE) <= 0.01 * RATE)
-	assert.ok(Math.abs(chunks[0].length + chunks[1].length - 10.53 * RATE) <= 0.01 * RATE)
-	assert.equal(chunks[2].length, 6 * RATE)
+	assert.deepEqual(chunks.map(chunk => chunk.length), [5.06, 5.48, 6, 0.46].map(seconds => seconds * RATE))
 	let position = 0
 	for (const chunk of chunks) {
 		for (const sample of chunk) assert.equal(sample, Math.round(signal(position++) * 32767))
@@ -207,30 +229,32 @@ test("successive Malaysian Mandarin cuts preserve continuous audio and fall back
 	assert.equal(position, 17 * RATE)
 })
 
-test("Malaysian Mandarin sends a real pause without waiting for the six-second limit", () => {
+test("Standard releases short pauses at 60 ms for Malaysian Mandarin and 120 ms by default", () => {
+	const standard = capture()
 	const mic = capture(RATE, "bread-pcm", malaysian)
-	mic.feed(5.2, () => 0.25)
-	mic.feed(0.06)
-	mic.feed(0.5, () => -0.25)
-	mic.feed(0.1, () => 0.003)
-	assert.equal(mic.messages.length, 0)
-	mic.feed(0.02, () => 0.003)
+	for (const input of [standard, mic]) {
+		input.feed(5.2, () => 0.25)
+		input.feed(0.04, () => 0.003)
+		assert.equal(input.messages.length, 0)
+		input.feed(0.02, () => 0.003)
+	}
 	assert.equal(mic.messages.length, 1)
-	const clip = readWav(mic.messages[0])
-	assert.equal(clip.length, 5.88 * RATE)
-	assert.equal(clip.filter(sample => sample === -8192).length, 0.5 * RATE)
-	mic.feed(0.12, () => 0.003)
-	mic.flush()
-	assert.equal(mic.messages[1], "stopped")
+	assert.equal(readWav(mic.messages[0]).length, 5.26 * RATE)
+	standard.feed(0.04, () => 0.003)
+	assert.equal(standard.messages.length, 0)
+	standard.feed(0.02, () => 0.003)
+	assert.equal(standard.messages.length, 1)
+	assert.equal(readWav(standard.messages[0]).length, 5.32 * RATE)
 })
 
 test("a pause after a quiet cut keeps the request interval and the last voice's post-roll", () => {
 	const mic = capture(RATE, "bread-pcm", malaysian)
 	mic.feed(5.2, () => 0.25)
 	mic.feed(0.06)
+	assert.equal(mic.messages.length, 1)
 	mic.feed(0.66, () => -0.25)
 	mic.feed(0.08, () => 0.003)
-	mic.feed(2.48)
+	mic.feed(1.74)
 	assert.equal(mic.messages.length, 1)
 	mic.feed(0.02)
 	assert.equal(mic.messages.length, 2)
