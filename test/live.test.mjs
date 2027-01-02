@@ -9,7 +9,7 @@ function latinCaption(text) {
 	return /\p{Script=Han}/u.test(text) ? "Caption " + Buffer.from(text).toString("base64url") : text
 }
 
-function stream(t, lang, response, hwmr, speech) {
+function stream(t, lang, response, hwmr, speech, handoff) {
 	t.mock.timers.enable({ apis: ["Date", "setTimeout"] })
 	const calls = []
 	const requests = []
@@ -29,7 +29,7 @@ function stream(t, lang, response, hwmr, speech) {
 	const receive = liveTranslation(lang, "test", controller.signal, message => messages.push(message), error => {
 		messages.push(error ?? "done")
 		controller.abort()
-	}, { hwmr, hints: liveHints(hwmr), speech })
+	}, { hwmr, hints: liveHints(hwmr), speech, handoff })
 	return {
 		calls, messages, requests, controller,
 		tick: ms => t.mock.timers.tick(ms),
@@ -42,6 +42,23 @@ function stream(t, lang, response, hwmr, speech) {
 		},
 	}
 }
+
+test("Live counts retries and leaves room for the final translation before a handoff", async t => {
+	const { delta, advance, calls, messages, stop } = stream(t, "en", "Caption: invalid", undefined, undefined, true)
+	let transcript = ""
+	for (let i = 0; i < 25 && !messages.some(message => message.type === "handoff"); i++) {
+		transcript += "New words. "
+		delta("New words. ")
+		await advance(2200)
+	}
+	assert.ok(1 + calls.length < 50, `spent ${1 + calls.length} external requests before handoff`)
+	assert.equal(messages.filter(message => message.type === "handoff").length, 1)
+	stop(transcript + "The last words.")
+	await advance(0)
+	assert.equal(calls.at(-1), "The last words.")
+	assert.ok(1 + calls.length < 50)
+	assert.equal(messages.at(-1), "done")
+})
 
 test("English translates through a substantial break and keeps the raw tail for correction", async t => {
 	const { delta, stop, advance, calls, messages } = stream(t, "en")
@@ -266,20 +283,25 @@ test("English uses two recent exchanges as context and keeps speech out of the i
 	assert.equal(requests[4].messages.length, 2)
 })
 
-test("English discards an empty answer and fails closed if the model returns malformed text", async t => {
+test("English skips empty answers and keeps malformed replies out of captions and context", async t => {
 	const { delta, advance, messages } = stream(t, "en")
-	const replies = ['{"text":"First"}', '{"text":" "}', "Unexpected provider commentary"]
+	const replies = ['{"text":"First"}', '{"text":" "}', "Unexpected provider commentary", "{}", '{"text":"Fourth"}']
 	const contexts = []
 	t.mock.method(globalThis, "fetch", async (_, { body }) => {
-		contexts.push(JSON.parse(body).messages.length)
+		contexts.push(JSON.parse(body).messages.slice(1, -1).map(message => message.content))
 		return Response.json({ choices: [{ message: { content: replies.shift() } }] })
 	})
-	for (const word of ["First.", "Second.", "Third."]) {
+	for (const word of ["First.", "Second.", "Third.", "Fourth."]) {
 		delta(word)
 		await advance(2000)
 	}
-	assert.deepEqual(contexts, [2, 4, 4])
-	assert.deepEqual(messages, [{ type: "caption", text: "First" }, "unavailable"])
+	const first = ["First.", '{"text":"First"}']
+	assert.deepEqual(contexts, [[], first, first, first, first])
+	assert.deepEqual(messages, [
+		{ type: "caption", text: "First" },
+		{ type: "caption", text: "", missing: true },
+		{ type: "caption", text: "Fourth" },
+	])
 })
 
 test("a segment break keeps distinct numbers apart without splitting one number across deltas", async t => {

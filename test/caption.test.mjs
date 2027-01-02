@@ -292,6 +292,17 @@ test("only a malformed translation gets a retry under the original deadline", as
 	assert.deepEqual(messages[1], { role: "user", content: source })
 })
 
+test("a malformed Live text field stays within the two translation attempts", async t => {
+	const responses = ["not JSON", '{"text":"See you then."}', '{"text":null}', '{}']
+	const fetch = t.mock.method(globalThis, "fetch", async () => completion(responses.shift()))
+	const options = { live: true, speech: malaysian, signal: new AbortController().signal }
+	const source = "到时见。"
+	assert.deepEqual(await translate(source, "en", KEY, options), { text: "See you then.", source })
+	assert.equal(fetch.mock.callCount(), 2)
+	assert.deepEqual(await translate(source, "en", KEY, options), { text: "", missing: true, source })
+	assert.equal(fetch.mock.callCount(), 4)
+})
+
 test("persistent source text, labels and model commentary become missing captions", async t => {
 	const source = "如果明天都没好，才去看医生。"
 	const signal = new AbortController().signal

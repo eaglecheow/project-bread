@@ -6,12 +6,14 @@ function collecting(quiet = 0) {
 
 function isActive(data) {
 	const pcm = new DataView(data)
+	const threshold = (pcm.byteLength / 2) * 260 ** 2
 	let power = 0
 	for (let offset = 0; offset < pcm.byteLength; offset += 2) {
 		const sample = pcm.getInt16(offset, true)
 		power += sample * sample
+		if (power >= threshold) return true
 	}
-	return power >= (pcm.byteLength / 2) * 260 ** 2
+	return false
 }
 
 export function liveInput({ append, commit, deliver, finish, signal }) {

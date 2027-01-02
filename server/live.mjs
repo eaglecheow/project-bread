@@ -1,6 +1,6 @@
 import { Converter } from "opencc-js"
 import { exchange, recent } from "../site/caption-context.mjs"
-import { translate } from "./caption.mjs"
+import { providerFailure, translate } from "./caption.mjs"
 import { liveCorrections } from "./hwmr.mjs"
 
 const chinese = {
@@ -24,6 +24,8 @@ const weakComma = /[,，]\s*$/u
 const han = /\p{Script=Han}/u
 const maxEndingDelay = 5000
 const maxPendingLength = 1024
+const externalRequestLimit = 50
+const drainReserve = 10
 
 const livePauseMs = 800
 const phraseLimitMs = 3200
@@ -203,10 +205,11 @@ function revision(sent, transcript, joinSegment, lang) {
 	return { tail, change: { source, context, at, item, replace, keep: sent.slice(end) } }
 }
 
-export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr, speech } = {}) {
+export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr, speech, handoff } = {}) {
 	const convert = chinese[lang]
 	const english = lang === "en"
 	const correct = liveCorrections(hwmr, lang, convert)
+	let externalRequests = 1
 	let pending = ""
 	let first = 0
 	let updated = 0
@@ -228,6 +231,12 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr, 
 	let last
 	let correction
 	signal.addEventListener("abort", () => clearTimeout(timer))
+
+	function beforeRequest() {
+		externalRequests++
+		if (externalRequests >= externalRequestLimit) throw new Error()
+		if (!complete && externalRequests === externalRequestLimit - drainReserve) send({ type: "handoff" })
+	}
 
 	function joinSegment(left, right) {
 		if (lang !== "ms" && /[\p{Script=Latin}\p{N}]$/u.test(left) && /^[\p{Script=Latin}\p{N}]/u.test(right)) {
@@ -370,7 +379,7 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr, 
 				const context = recent(change?.context ?? history)
 				result = /[\p{L}\p{N}]/u.test(source) ? await translate(source, lang, key, {
 					signal: timeout, live: true, terms: hints?.forPhrase(chinese["zh-Hans"](source)),
-					context, speech,
+					context, speech, beforeRequest: handoff ? beforeRequest : undefined,
 				}) : { text: "" }
 				text = result.text
 				if (request.signal.aborted || signal.aborted) return
@@ -398,8 +407,8 @@ export function liveTranslation(lang, key, signal, send, finish, { hints, hwmr, 
 				appendPunctuation = direct || !/[.!?。！？]["”’」』]*\s*$/u.test(message.text)
 				send(message)
 			}
-		} catch {
-			if (!request.signal.aborted) finish("unavailable")
+		} catch (error) {
+			if (!request.signal.aborted && !signal.aborted) finish(providerFailure(error?.status))
 		} finally {
 			if (record) record.request = undefined
 			translating = false

@@ -28,7 +28,7 @@ class Socket extends EventTarget {
 	}
 }
 
-async function open(t, lang = "en") {
+async function open(t, lang = "en", handoff) {
 	const client = new Socket()
 	const provider = new Socket()
 	let now = 0
@@ -60,8 +60,8 @@ async function open(t, lang = "en") {
 		return { ok: true, json: async () => ({ choices: [{ message: { content } }] }) }
 	})
 
-	streamCaptions("mock-key", async () => ({ expiresAt: 60_000 }))
-	client.receive(JSON.stringify({ mode: "live", lang, token: "a".repeat(36) }))
+	streamCaptions("mock-key", async () => ({ expiresAt: 180_000 }))
+	client.receive(JSON.stringify({ mode: "live", lang, handoff, token: "a".repeat(36) }))
 	await setImmediate()
 	const message = event => provider.receive(JSON.stringify(event))
 	message({ type: "session.updated" })
@@ -99,6 +99,55 @@ function audio(provider) {
 function types(provider) {
 	return audio(provider).map(event => event.type)
 }
+
+for (const [status, error] of [[401, "provider_error"], [429, "rate_limited"], [503, "unavailable"]]) {
+	test("Live classifies a translation HTTP " + status + " without exposing details", async t => {
+		const { client, send, delta, flush } = await open(t, "en", true)
+		fetch.mock.mockImplementationOnce(async () => ({ ok: false, status, statusText: "Private" }))
+		send(1, 0)
+		delta("We can start now.")
+		await flush(200)
+		assert.deepEqual(client.messages.at(-1), { type: "error", error })
+	})
+}
+
+test("an invalid Live provider session stops without requesting another connection", async t => {
+	const { provider, client } = await open(t, "en", true)
+	provider.receive(JSON.stringify({
+		type: "error", error: { type: "invalid_request_error", message: "Private" },
+	}))
+	assert.deepEqual(client.messages.at(-1), { type: "error", error: "provider_error" })
+})
+
+for (const handoff of [true, undefined]) {
+	test(handoff ? "Live can still revise a phrase during handoff" : "older Live clients receive no handoff messages", async t => {
+		const { client, send, delta, complete, stop, flush, translations } = await open(t, "en", handoff)
+		for (let n = 0; n < 40; n++) {
+			send(1, 0)
+			delta("The first words. ")
+			await flush(2100)
+		}
+		assert.equal(client.messages.filter(message => message.type === "handoff").length, handoff ? 1 : 0)
+		stop()
+		complete("The first words. ".repeat(39) + "The last words.")
+		await flush()
+		assert.deepEqual(client.messages.slice(-2), [
+			{ type: "caption", text: "The last words.", replace: 1 }, { type: "done" },
+		])
+		assert.equal(translations.length, 41)
+	})
+}
+
+test("a delayed Live handoff cannot spend the last external request", async t => {
+	const { client, send, delta, flush, translations } = await open(t, "en", true)
+	for (let n = 0; n < 50 && client.readyState === WebSocket.OPEN; n++) {
+		send(1, 0)
+		delta("The first words. ")
+		await flush(2100)
+	}
+	assert.ok(1 + translations.length < 50)
+	assert.deepEqual(client.messages.at(-1), { type: "error", error: "unavailable" })
+})
 
 test("Live pause commits require 25 frames, eight active frames, and two consecutive quiet frames", async t => {
 	const { provider, send, delta } = await open(t)

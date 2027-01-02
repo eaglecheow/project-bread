@@ -87,8 +87,14 @@ function transcriptionWav(audio) {
 	return padded.buffer
 }
 
-async function providerJson(path, { headers, body, signal }) {
+export function providerFailure(status) {
+	if (status === 429) return "rate_limited"
+	return status >= 400 && status < 500 && status !== 408 ? "provider_error" : "unavailable"
+}
+
+async function providerJson(path, { headers, body, signal, beforeRequest }) {
 	signal.throwIfAborted()
+	beforeRequest?.()
 	const response = await fetch(`${OPENAI_URL}/${path}`, {
 		method: "POST",
 		redirect: "manual",
@@ -96,7 +102,7 @@ async function providerJson(path, { headers, body, signal }) {
 		body,
 		signal,
 	})
-	if (!response.ok) throw new Error()
+	if (!response.ok) throw Object.assign(new Error(), { status: response.status })
 	return response.json()
 }
 
@@ -168,7 +174,7 @@ function malformedCaption(text, lang) {
 	return MODEL_COMMENTARY.some(pattern => pattern.test(plain))
 }
 
-export async function translate(transcript, lang, key, { signal, live = false, terms, context = [], speech }) {
+export async function translate(transcript, lang, key, { signal, live = false, terms, context = [], speech, beforeRequest }) {
 	if (!transcript.trim()) return { text: "" }
 	const englishLive = live && lang === "en"
 	const review = speech ? { source: transcript } : {}
@@ -189,6 +195,7 @@ export async function translate(transcript, lang, key, { signal, live = false, t
 	const retry = ` Output plain ${LANGUAGES[lang]} caption text only${englishLive ? " in the text field" : ""}. Omit labels, source text, formatting and reasoning.`
 	for (const instruction of [prompt, prompt + retry]) {
 		const translation = await providerJson("chat/completions", {
+			beforeRequest,
 			headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
 			body: JSON.stringify({
 				...(live ? { model: "gpt-6-luna", reasoning_effort: "none" } : { model: "gpt-4.1-mini", temperature: 0 }),
@@ -203,8 +210,16 @@ export async function translate(transcript, lang, key, { signal, live = false, t
 		if ((choice.finish_reason && choice.finish_reason !== "stop") || choice.message.refusal) {
 			throw new Error()
 		}
-		const { content } = choice.message
-		const text = (englishLive ? JSON.parse(content).text : content).trim()
+		let { content } = choice.message
+		if (englishLive) {
+			try {
+				content = JSON.parse(content)?.text
+			} catch {
+				continue
+			}
+			if (typeof content !== "string") continue
+		}
+		const text = content.trim()
 		if (!text) return { text }
 		if (!malformedCaption(text, lang)) return { text, ...review }
 	}

@@ -1,4 +1,4 @@
-import { LANGUAGES, transcriptionPrompt } from "./caption.mjs"
+import { LANGUAGES, providerFailure, transcriptionPrompt } from "./caption.mjs"
 import { hwmrContext, liveHints } from "./hwmr.mjs"
 import { liveTranslation } from "./live.mjs"
 import { liveInput } from "./live-input.mjs"
@@ -88,6 +88,13 @@ export function streamCaptions(key, authorize) {
 				case "error":
 				case "session.error":
 				case "conversation.item.input_audio_transcription.failed":
+					if (protocol === modes.live) {
+						const { type, code } = event.error ?? {}
+						if (code === "rate_limit_exceeded" || code === "insufficient_quota") return finish("rate_limited")
+						if (["authentication_error", "permission_error", "invalid_request_error"].includes(type)) {
+							return finish("provider_error")
+						}
+					}
 					return fail()
 				case "session.updated":
 					if (phase !== "opening") return
@@ -129,8 +136,9 @@ export function streamCaptions(key, authorize) {
 			return finish("invalid_request")
 		}
 		if (!settings || typeof settings !== "object" || Array.isArray(settings)) return finish("invalid_request")
-		const { mode, lang, token, speech, ...extra } = settings
+		const { mode, lang, token, speech, handoff, ...extra } = settings
 		if (Object.keys(extra).length || (speech === undefined && data.length > 256)) return finish("invalid_request")
+		if (handoff !== undefined && (mode !== "live" || handoff !== true)) return finish("invalid_request")
 		if (speech !== undefined && (mode !== "live" || !validSpeech(speech))) return finish("invalid_request")
 		if (typeof mode !== "string" || !Object.hasOwn(modes, mode)) return finish("invalid_request")
 		protocol = modes[mode]
@@ -150,7 +158,7 @@ export function streamCaptions(key, authorize) {
 			redirect: "manual", signal,
 		})
 		provider = response.webSocket
-		if (!provider) return fail()
+		if (!provider) return finish(protocol === modes.live ? providerFailure(response.status) : "unavailable")
 		provider.accept()
 		if (signal.aborted) return provider.close()
 		provider.addEventListener("message", receiveProvider)
@@ -160,7 +168,7 @@ export function streamCaptions(key, authorize) {
 		})
 		const hints = liveHints(result.hwmr)
 		if (protocol === modes.live) {
-			transcribe = liveTranslation(lang, key, signal, send, finish, { hints, hwmr: result.hwmr, speech })
+			transcribe = liveTranslation(lang, key, signal, send, finish, { hints, hwmr: result.hwmr, speech, handoff })
 			if (lang === "en" || lang === "zh-Hans" || lang === "zh-Hant") {
 				input = liveInput({
 					append, commit, finish, signal,
